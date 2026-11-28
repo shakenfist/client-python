@@ -17,10 +17,10 @@ shakenfist_client/
 ├── main.py              # CLI entry point, plugin loading
 ├── apiclient.py         # REST API client (Client class)
 ├── credentials.py       # The on disk cache for a human login's credentials
+├── safe_headers.py      # CR/LF sanitisation for the loopback login listener
 ├── util.py              # Shared utilities
 ├── commandline/         # CLI subcommands (one per resource type)
 │   ├── admin.py         # Administrative commands
-│   ├── ansible.py       # Ansible integration helpers
 │   ├── artifact.py      # Artifact management
 │   ├── auth.py          # Human login, logout, credential selection
 │   ├── backup.py        # Backup operations
@@ -31,17 +31,7 @@ shakenfist_client/
 │   ├── namespace.py     # Namespace management
 │   ├── network.py       # Network management
 │   └── node.py          # Cluster node management
-├── ansible/             # Ansible modules
-│   ├── sf_instance      # Instance module
-│   ├── sf_namespace     # Namespace module
-│   ├── sf_network       # Network module
-│   └── sf_snapshot.py   # Snapshot module
-└── tests/
-    ├── __init__.py
-    ├── test_client_apiclient.py
-    ├── test_client_commandline_instance.py
-    ├── test_client_main.py
-    └── test_client_util.py
+└── tests/               # test_client_<area>.py, one module per area under test
 ```
 
 ## Key Components
@@ -164,17 +154,22 @@ Built with [Click](https://click.palletsprojects.com/):
 - Plugin loading uses `importlib.metadata` (with
   `importlib-metadata` backport for Python < 3.9)
 
-### Ansible Modules (`ansible/`)
+### Ansible Modules
 
-Native Ansible modules for managing Shaken Fist resources directly
-from Ansible playbooks.
+There are none in this repository. The `shakenfist.shakenfist` Ansible
+collection carries native modules which import `shakenfist_client`
+directly, so a change to the `Client` API is a change to that
+collection's dependency surface too.
 
 ## Python Version Compatibility
 
 The client targets Python >= 3.7, intentionally more conservative
-than the server. This supports the widest range of client platforms,
-including enterprise Linux distributions that ship older Python
-versions.
+than the server. The server runs on infrastructure where we choose the
+operating system; the client runs on whatever workstation an operator
+has, which includes enterprise distributions such as RHEL 9 and its
+Python 3.9. Somebody should be able to drive a Shaken Fist cluster
+from any reasonable machine, so the floor here is set by the
+distributions rather than by what the language offers.
 
 When using newer Python features, conditional imports or backport
 packages are required. See `main.py` lines 7-10 for an example
@@ -202,3 +197,8 @@ with `importlib.metadata`.
   context. Both are deliberately ungated by path filters, because a
   credential, or an instruction aimed at an agent, lands in a document
   as readily as in code; the workflow's header says so at length
+- **Security scanning**: CodeQL via `codeql-analysis.yml`
+- **Repository settings**: exported daily by `export-repo-config.yml`,
+  so a change made in the GitHub UI lands in git
+- **Dependencies**: Renovate, run centrally from the fleet runner in
+  `shakenfist/development`; this repository carries only `renovate.json`
