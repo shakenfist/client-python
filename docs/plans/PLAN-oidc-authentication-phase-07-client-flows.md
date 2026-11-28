@@ -28,7 +28,7 @@ lives here alongside the change it plans. That follows
 `PLAN-vdi-console-tokens.md`, agent operation deadlines phase 6
 and scheduler reservations phase 7b.
 
-Consult this repository's `AGENTS.md` and `CLAUDE.md`. Its
+Consult this repository's `AGENTS.md`. Its
 conventions are not identical to the server's: Python >= 3.7,
 single quotes, 120 character lines. Note also that this
 repository's pre-commit forbids citing plan phases, decisions or

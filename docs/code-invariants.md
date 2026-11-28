@@ -15,8 +15,7 @@ section names. `AGENTS.md` carries the conventions and points here.
 
 What the commands do, and which combinations of path and viewer write
 the console token to disk, is in [vdi-console.md](vdi-console.md).
-Three things
-about the code are not derivable from reading it:
+These things about the code are not derivable from reading it:
 
 - `get_vdi_console_proxy_file` in `shakenfist_client/apiclient.py`
   fetches the `.vv` body with a plain `requests.get()` and must NOT
@@ -43,9 +42,8 @@ The launch logic and viewer-selection chain live in
 ## Namespace Capacity Claims
 
 What the commands do, the two claim states and what each refusal
-status means is in [namespace-claims.md](namespace-claims.md). Two
-invariants in the
-code look like tidy-up targets and are not:
+status means is in [namespace-claims.md](namespace-claims.md). These
+invariants in the code look like tidy-up targets and are not:
 
 - `update_namespace_claim()` filters `None` arguments out of the body
   on purpose. The server reads the body as a field mask, so sending
@@ -70,9 +68,8 @@ code look like tidy-up targets and are not:
 ## Node Capacity View
 
 What `sf-client node capacity` prints and how to read it is in
-[cluster-capacity.md](cluster-capacity.md). Four invariants here look
-like tidy-up
-targets and are not:
+[cluster-capacity.md](cluster-capacity.md). These invariants look like
+tidy-up targets and are not:
 
 - The binding marker (`_capacity_binding_cpu()` in
   `commandline/node.py`) is a copy of the server's arithmetic in
@@ -92,7 +89,7 @@ targets and are not:
 ## Agent Operation Deadlines
 
 `deadline_seconds` and `progress_timeout_seconds` bound an in-guest
-agent operation on the *server*. Four invariants here read as tidy-up
+agent operation on the *server*. These invariants read as tidy-up
 targets and are not:
 
 - `TERMINAL_AGENT_OPERATION_STATES` hand-duplicates
@@ -130,11 +127,9 @@ means "the server default". `AgentOperationFailed` is in
 
 There is deliberately no user-facing page for the timing model. The
 server and client halves of it are to be written up once, together,
-in the server repository -- see
-[the client plan's out-of-scope list](plans/PLAN-agent-operation-deadlines-phase-06-client.md)
--- so until that is written the `--help` text on `instance execute`,
-`upload` and `download` is what a user has, and a page here would be
-the second place the story is told.
+in the server repository, so until that is written the `--help` text
+on `instance execute`, `upload` and `download` is what a user has, and
+a page here would be the second place the story is told.
 
 ## Agent Operation Dependencies
 
@@ -193,10 +188,9 @@ targets and are not:
 
 `Client(retry_transient_capacity=True)` waits out a `507` the server has
 marked as transient. What the server publishes and what a caller should
-expect is in
-[transient-capacity-retry.md](transient-capacity-retry.md). These
-invariants in
-`_request_url()` read as tidy-up targets and are not:
+expect is in [transient-capacity-retry.md](transient-capacity-retry.md).
+These invariants in `_request_url()` read as tidy-up targets and are
+not:
 
 - The gate is the `"transient": true` marker in the body, never the
   status code. An older server marks nothing and a proxy's HTML error
@@ -248,9 +242,8 @@ unparseable falls back to that same number. The flag is library-level:
 
 ## Human Login and the Credential Cache
 
-[human-login.md](human-login.md) is the reference. These four are the
-invariants
-which read as tidy-up targets:
+[human-login.md](human-login.md) is the reference. These are the
+invariants which read as tidy-up targets:
 
 - The cache file and its directory are **created** with their modes, not
   created and then `chmod`ed: there must be no instant where a namespace

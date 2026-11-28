@@ -17,10 +17,10 @@ shakenfist_client/
 ├── main.py              # CLI entry point, plugin loading
 ├── apiclient.py         # REST API client (Client class)
 ├── credentials.py       # The on disk cache for a human login's credentials
+├── safe_headers.py      # CR/LF sanitisation for the loopback login listener
 ├── util.py              # Shared utilities
 ├── commandline/         # CLI subcommands (one per resource type)
 │   ├── admin.py         # Administrative commands
-│   ├── ansible.py       # Ansible integration helpers
 │   ├── artifact.py      # Artifact management
 │   ├── auth.py          # Human login, logout, credential selection
 │   ├── backup.py        # Backup operations
@@ -31,17 +31,7 @@ shakenfist_client/
 │   ├── namespace.py     # Namespace management
 │   ├── network.py       # Network management
 │   └── node.py          # Cluster node management
-├── ansible/             # Ansible modules
-│   ├── sf_instance      # Instance module
-│   ├── sf_namespace     # Namespace module
-│   ├── sf_network       # Network module
-│   └── sf_snapshot.py   # Snapshot module
-└── tests/
-    ├── __init__.py
-    ├── test_client_apiclient.py
-    ├── test_client_commandline_instance.py
-    ├── test_client_main.py
-    └── test_client_util.py
+└── tests/               # test_client_<area>.py, one module per area under test
 ```
 
 ## Key Components
@@ -164,10 +154,12 @@ Built with [Click](https://click.palletsprojects.com/):
 - Plugin loading uses `importlib.metadata` (with
   `importlib-metadata` backport for Python < 3.9)
 
-### Ansible Modules (`ansible/`)
+### Ansible Modules
 
-Native Ansible modules for managing Shaken Fist resources directly
-from Ansible playbooks.
+There are none in this repository. The `shakenfist.shakenfist` Ansible
+collection carries native modules which import `shakenfist_client`
+directly, so a change to the `Client` API is a change to that
+collection's dependency surface too.
 
 ## Python Version Compatibility
 
