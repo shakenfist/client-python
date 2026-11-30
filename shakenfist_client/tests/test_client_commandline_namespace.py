@@ -193,6 +193,88 @@ class NamespaceClaimCommandTestCase(testtools.TestCase):
                          result.output.strip())
 
 
+class NamespaceKeyRenderingTestCase(testtools.TestCase):
+    """What a cluster sends is not printed to a terminal unexamined.
+
+    A key's name, its scopes and its provenance all come from the
+    cluster, and provenance carries sub, jti and claims from an identity
+    token -- so the furthest upstream of it is a semi-trusted identity
+    provider. commandline/auth.py put the same fields through an
+    escaping helper and this module had no copy of it, so an escape
+    sequence here could paint over the rest of the output.
+    """
+
+    HOSTILE = 'key\x1b[2Jcleared'
+    # What survives: the escape character goes and the rest of the
+    # sequence stays as the inert text it now is. printable() drops the
+    # characters a sequence is built from rather than matching sequences,
+    # so there is nothing for a novel one to be spelled around.
+    DISARMED = 'key[2Jcleared'
+
+    def _show(self, keys, output='pretty'):
+        client = mock.MagicMock()
+        client.get_namespace.return_value = {
+            'name': 'testspace', 'state': 'created',
+            'keys': [k['key_name'] for k in keys],
+            'metadata': {}, 'trust': {},
+        }
+        client.get_namespace_keys.return_value = keys
+
+        runner = CliRunner()
+        result = runner.invoke(
+            namespace_cmd.namespace, ['show', 'testspace'],
+            obj={'CLIENT': client, 'OUTPUT': output},
+            catch_exceptions=False)
+        self.assertEqual(0, result.exit_code, result.output)
+        return result.output
+
+    def _key(self, **overrides):
+        key = {'key_name': 'ordinary', 'expiry': None, 'scopes': []}
+        key.update(overrides)
+        return key
+
+    def test_an_escape_in_a_key_name_does_not_reach_the_terminal(self):
+        for output in ('pretty', 'csv'):
+            printed = self._show([self._key(key_name=self.HOSTILE)],
+                                 output=output)
+            self.assertNotIn('\x1b', printed, output)
+            self.assertIn(self.DISARMED, printed, output)
+
+    def test_an_escape_in_a_scope_does_not_reach_the_terminal(self):
+        printed = self._show(
+            [self._key(scopes=['blob.read', 'x\x1b[2Jy'])])
+        self.assertNotIn('\x1b', printed)
+
+    def test_an_escape_in_provenance_does_not_reach_the_terminal(self):
+        # The string branch, which returns what the server sent. The
+        # dict branch is safe because json.dumps renders a control
+        # character as printable characters.
+        printed = self._show(
+            [self._key(provenance='source: \x1b[2Jlogin')])
+        self.assertNotIn('\x1b', printed)
+
+    def test_the_names_only_fallback_is_escaped_too(self):
+        # An older cluster cannot answer the metadata call, so the bare
+        # name list is what gets printed -- and it is cluster supplied
+        # in exactly the same way.
+        client = mock.MagicMock()
+        client.get_namespace.return_value = {
+            'name': 'testspace', 'state': 'created',
+            'keys': [self.HOSTILE], 'metadata': {}, 'trust': {},
+        }
+        client.get_namespace_keys.side_effect = apiclient.IncapableException()
+
+        for output in ('pretty', 'csv'):
+            runner = CliRunner()
+            result = runner.invoke(
+                namespace_cmd.namespace, ['show', 'testspace'],
+                obj={'CLIENT': client, 'OUTPUT': output},
+                catch_exceptions=False)
+            self.assertEqual(0, result.exit_code, result.output)
+            self.assertNotIn('\x1b', result.output, output)
+            self.assertIn(self.DISARMED, result.output, output)
+
+
 class ClaimCompletionTestCase(testtools.TestCase):
     """Tests for claim uuid shell completion.
 

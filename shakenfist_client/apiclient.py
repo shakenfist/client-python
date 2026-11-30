@@ -483,6 +483,41 @@ def _cached_credential(apiurl=None):
     return None
 
 
+def _unconfigured_advice():
+    """Why no cluster was found, with the remedy that actually applies.
+
+    There are two ways to arrive here and they need different answers.
+    Nobody has logged in and no configuration file names a cluster, in
+    which case the advice is to configure one. Or a login cached
+    several credentials and selected none of them -- which is what
+    store_credential_set() does when an identity satisfies more than
+    one mapping rule -- and every command since has found nothing,
+    because with no API URL the cache is asked only for its selection.
+    "You have not specified the server" is true of that case and
+    useless: the person did log in. The remedy is named at login and by
+    nothing afterwards, which is where somebody gets stuck.
+
+    A cache which cannot be read is left to say so on the next command
+    that reads it properly. Advice is not worth turning into a second
+    failure.
+    """
+    generic = 'You have not specified the server to communicate with'
+    try:
+        cache = credentials.read_credentials()
+    except credentials.CredentialCacheException:
+        return generic
+
+    if not cache or not cache['credentials'] or cache['current']:
+        return generic
+
+    return (
+        '%s. A login cached %d credentials and none of them is selected, so '
+        'no command can tell which cluster and namespace you mean. Run '
+        '"sf-client credential list" to see them and "sf-client credential '
+        'select" to choose one, or pass --apiurl to name the cluster.'
+        % (generic, len(cache['credentials'])))
+
+
 class Client:
     """A connection to one Shaken Fist cluster, as one namespace.
 
@@ -676,8 +711,7 @@ class Client:
                     base_url = credential['apiurl']
 
         if not base_url:
-            raise UnconfiguredException(
-                'You have not specified the server to communicate with')
+            raise UnconfiguredException(_unconfigured_advice())
 
         self.base_url = base_url
         self.namespace = namespace
@@ -879,7 +913,7 @@ class Client:
 
     def _request_url(self, method, url, data=None, request_body_is_binary=False,
                      response_body_is_binary=False, stream=False,
-                     deadline=None):
+                     deadline=None, body_is_sensitive=False):
         # A redirecting API root was probed for here, before authenticating.
         # _collect_capabilities() settles it at construction instead, which
         # is both one request cheaper and the only version of the rule the
@@ -904,14 +938,16 @@ class Client:
                         method, url, data=data,
                         request_body_is_binary=request_body_is_binary,
                         response_body_is_binary=response_body_is_binary,
-                        stream=stream)
+                        stream=stream,
+                        body_is_sensitive=body_is_sensitive)
                 except UnauthenticatedException:
                     self.cached_auth = self._authenticate()
                     return self._actual_request_url(
                         method, url, data=data,
                         request_body_is_binary=request_body_is_binary,
                         response_body_is_binary=response_body_is_binary,
-                        stream=stream)
+                        stream=stream,
+                        body_is_sensitive=body_is_sensitive)
 
             except DependenciesNotReadyException as e:
                 # The API server will return a 406 exception when we have
@@ -2572,14 +2608,23 @@ class Client:
         return r.json()
 
     def add_namespace_key(self, namespace, key_name, key):
+        # Neither body is debug logged. The request carries the key's
+        # secret, in the clear, and the response carries it back when the
+        # cluster generated it. The logging filter sf-client installs
+        # catches a JWT, which a namespace key is not, so nothing else
+        # would redact one -- and `sf-client --verbose namespace add-key`
+        # is output somebody pastes into an issue.
         r = self._request_url('POST', '/auth/namespaces/' + namespace + '/keys',
-                              data={'key_name': key_name, 'key': key})
+                              data={'key_name': key_name, 'key': key},
+                              body_is_sensitive=True)
         return r.json()
 
     def update_namespace_key(self, namespace, key_name, key):
+        # The same, for the same reason: this body is a secret rather
+        # than a description of one.
         r = self._request_url(
             'PUT', '/auth/namespaces/' + namespace + '/keys/' + key_name,
-            data={'key': key})
+            data={'key': key}, body_is_sensitive=True)
         return r.json()
 
     def delete_namespace_key(self, namespace, key_name):

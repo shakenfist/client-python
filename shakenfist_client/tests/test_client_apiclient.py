@@ -524,9 +524,16 @@ class ApiClientTestCase(testtools.TestCase):
                                   base_url='http://localhost:13000')
         client.add_namespace_key('testspace', 'testkeyname', 'secretkey')
 
+        # body_is_sensitive, because both bodies are the key's secret
+        # rather than a description of it: the request carries what the
+        # operator typed and the response carries it back when the
+        # cluster generated it. Without it the debug log prints the body
+        # whole, and `sf-client --verbose namespace add-key` is output
+        # somebody pastes into an issue.
         self.mock_request.assert_called_with(
             'POST', '/auth/namespaces/testspace/keys',
-            data={'key_name': 'testkeyname', 'key': 'secretkey'})
+            data={'key_name': 'testkeyname', 'key': 'secretkey'},
+            body_is_sensitive=True)
 
     def test_update_namespace_key(self):
         client = apiclient.Client(suppress_configuration_lookup=True,
@@ -535,7 +542,7 @@ class ApiClientTestCase(testtools.TestCase):
 
         self.mock_request.assert_called_with(
             'PUT', '/auth/namespaces/testspace/keys/testkeyname',
-            data={'key': 'secretkey'})
+            data={'key': 'secretkey'}, body_is_sensitive=True)
 
     def test_delete_namespace_key(self):
         client = apiclient.Client(suppress_configuration_lookup=True,
@@ -1643,6 +1650,40 @@ class ApiClientConfigurationLookupTestCase(testtools.TestCase):
     @mock.patch.dict('os.environ', {}, clear=True)
     def test_unconfigured(self):
         self.assertRaises(apiclient.UnconfiguredException, apiclient.Client)
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_an_unselected_cache_is_told_how_to_be_selected(self):
+        """The dead end a multi-credential login leaves behind.
+
+        store_credential_set() selects nothing when an identity
+        satisfies more than one mapping rule, and with no API URL the
+        cache is asked only for its selection -- so every later command
+        found nothing and said "you have not specified the server",
+        which is true and useless, because the person did log in. The
+        remedy was named at login and by nothing afterwards.
+        """
+        self.cache([self.credential(namespace='one'),
+                    self.credential(namespace='two')], current=None)
+
+        e = self.assertRaises(apiclient.UnconfiguredException, apiclient.Client)
+        self.assertIn('cached 2 credentials', str(e))
+        self.assertIn('sf-client credential select', str(e))
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_the_advice_stays_generic_when_nothing_was_cached(self):
+        # Nobody has logged in, so naming the credential verbs would
+        # send them somewhere with nothing in it.
+        e = self.assertRaises(apiclient.UnconfiguredException, apiclient.Client)
+        self.assertNotIn('credential select', str(e))
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_the_advice_stays_generic_when_a_credential_is_selected(self):
+        # A selection exists, so arriving here means something else is
+        # wrong and the cache is not the thing to go and look at. Not
+        # reachable through the constructor, which would have used the
+        # selection, so the advice is asked directly.
+        self.cache([self.credential()])
+        self.assertNotIn('credential select', apiclient._unconfigured_advice())
 
     # -- the credential cache's place in the order -------------------------
 

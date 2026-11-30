@@ -381,10 +381,12 @@ class CredentialsTestCase(testtools.TestCase):
         self.assertIn(self.path, str(e))
         self.assertIn(FAKE_KEY, self.read_raw())
 
-    def test_a_write_which_cannot_verify_the_mode_refuses(self):
-        # The mode of the temporary file is verified rather than
-        # assumed, so that a platform where mkstemp() or the umask
-        # behaved differently would be a refusal and not a leak.
+    def test_the_file_mode_comes_from_the_constant(self):
+        # CACHE_FILE_MODE used to be passed to nothing: the mode came
+        # from mkstemp()'s internal 0600, the two agreed, and changing
+        # the constant did nothing at all. It is set on the descriptor
+        # now, so a permissive mkstemp is corrected rather than merely
+        # detected by the verification below.
         real_mkstemp = tempfile.mkstemp
 
         def permissive_mkstemp(*args, **kwargs):
@@ -394,6 +396,29 @@ class CredentialsTestCase(testtools.TestCase):
 
         with mock.patch('shakenfist_client.credentials.tempfile.mkstemp',
                         permissive_mkstemp):
+            credentials.write_credentials([cached()], path=self.path)
+
+        self.assertEqual(
+            credentials.CACHE_FILE_MODE,
+            stat.S_IMODE(os.stat(self.path).st_mode))
+
+    def test_a_write_which_cannot_verify_the_mode_refuses(self):
+        # The mode of the temporary file is verified rather than
+        # assumed, so that a platform where neither mkstemp() nor
+        # fchmod() produced an owner-only file would be a refusal and
+        # not a leak. Both have to be defeated to reach it now, which is
+        # what makes this a backstop rather than the guard: the test
+        # above is the guard.
+        real_mkstemp = tempfile.mkstemp
+
+        def permissive_mkstemp(*args, **kwargs):
+            fd, name = real_mkstemp(*args, **kwargs)
+            os.chmod(name, 0o644)
+            return fd, name
+
+        with mock.patch('shakenfist_client.credentials.tempfile.mkstemp',
+                        permissive_mkstemp), \
+                mock.patch('shakenfist_client.credentials.os.fchmod'):
             self.assertRaises(credentials.CredentialCacheException,
                               credentials.write_credentials,
                               [cached()], path=self.path)

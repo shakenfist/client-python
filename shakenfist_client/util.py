@@ -36,6 +36,31 @@ def sanitize_terminal_bytes(data):
     return data
 
 
+def printable(message):
+    """message without the characters a terminal acts on rather than prints.
+
+    Much of what this client renders is supplied by something other than
+    the person reading it: a verification URI, a user code, an OAuth
+    error and its description from a semi-trusted identity provider, and
+    a namespace key's name, scopes and provenance from a cluster. An
+    escape sequence in any of those would let the sender paint what it
+    liked over the rest of the output, including a different URI to the
+    one this client believes it printed.
+
+    Newline and tab survive, because the messages here are laid out with
+    them. Everything else below 0x20, DEL, and the C1 range go.
+
+    The bytes equivalent is sanitize_terminal_bytes() above, which has a
+    harder job: it is given a VM's console output, where a complete
+    escape sequence has to be removed rather than merely disarmed. This
+    one drops the characters a sequence is built from, so what is left is
+    inert whatever it was.
+    """
+    return ''.join(
+        c for c in str(message)
+        if c in '\n\t' or not (ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f))
+
+
 def render_optional(d, key):
     """Render d[key] for display, distinguishing absent from empty.
 

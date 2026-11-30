@@ -68,6 +68,7 @@ from prettytable import PrettyTable
 
 from shakenfist_client import apiclient
 from shakenfist_client import credentials
+from shakenfist_client import util
 from shakenfist_client.safe_headers import SafeHeaderMixin
 
 
@@ -193,22 +194,11 @@ class LoginFailed(Exception):
     ...
 
 
-def _printable(message):
-    """message without the characters a terminal acts on rather than prints.
-
-    Much of what a login says is provider supplied: a verification URI, a
-    user code, an OAuth error and its description. An issuer is only
-    semi-trusted -- an operator configured it, nobody audited what it
-    returns -- and an escape sequence in any of those fields would let it
-    paint what it liked over the rest of the login, including a different
-    URI to the one this client believes it printed.
-
-    Newline and tab survive, because the messages here are laid out with
-    them. Everything else below 0x20, DEL, and the C1 range go.
-    """
-    return ''.join(
-        c for c in str(message)
-        if c in '\n\t' or not (ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f))
+# The same function, under the name this module's twenty call sites and
+# its tests already use. It moved to util because the namespace command
+# group renders the same cluster-supplied fields and had no copy of it,
+# and two copies of an escaping rule is how one of them stops matching.
+_printable = util.printable
 
 
 def _tell(message):

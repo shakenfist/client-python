@@ -82,8 +82,12 @@ CACHE_FORMAT_VERSION = 1
 # create-then-chmod leaves a window in which the file is readable by
 # everyone, and closing that window is the entire point of the mode.
 #
-# A mode argument is masked by the process umask, which can only clear
-# bits and never set them, so neither of these can come out more
+# The directory's mode is passed to os.mkdir() and the file's to
+# os.fchmod() on the descriptor mkstemp() returns, so each of these
+# decides the mode rather than describing one something else chose.
+#
+# A mode argument to mkdir is masked by the process umask, which can
+# only clear bits and never set them, so it cannot come out more
 # permissive than it reads here -- a hostile umask makes the result
 # stricter (0077 is already a no-op against owner-only bits, and 0177
 # would leave the file read only, which does not matter because it is
@@ -217,8 +221,9 @@ def _write_atomically(path, document):
     valid one was -- the rename is the only moment anything changes,
     and it either happens or does not. The temporary file is in the
     same directory because a rename across filesystems is not atomic,
-    and mkstemp() creates it 0600 and exclusively, so the secret is
-    never in a file anyone else could open.
+    and mkstemp() creates it exclusively and owner-only, with
+    CACHE_FILE_MODE set on the descriptor before anything is written, so
+    the secret is never in a file anyone else could open.
     """
     directory = os.path.dirname(path)
     _ensure_directory(directory)
@@ -228,6 +233,17 @@ def _write_atomically(path, document):
         try:
             fd, temporary = tempfile.mkstemp(dir=directory, prefix=TEMPORARY_PREFIX,
                                              suffix=TEMPORARY_SUFFIX)
+            # Set from the constant rather than left to mkstemp's own
+            # 0600. The two agree today, and the point is that the
+            # constant decides: it was declared beside
+            # CACHE_DIRECTORY_MODE, documented as the mode this file is
+            # created with, and passed to nothing -- so changing it did
+            # nothing at all, which is the sort of constant that makes a
+            # later reader confident about something untrue. On the
+            # descriptor, so there is no window in which the path exists
+            # at a mode nobody chose, and before anything is written to
+            # it.
+            os.fchmod(fd, CACHE_FILE_MODE)
             with os.fdopen(fd, 'w') as f:
                 json.dump(document, f, indent=4, sort_keys=True)
                 f.write('\n')
@@ -242,8 +258,8 @@ def _write_atomically(path, document):
             mode = stat.S_IMODE(os.stat(temporary).st_mode)
             if mode & UNSAFE_FILE_BITS:
                 raise CredentialCacheException(
-                    'Refusing to write %s: the temporary file was created with mode %04o rather than 0600.'
-                    % (path, mode))
+                    'Refusing to write %s: the temporary file was created with mode %04o rather than %04o.'
+                    % (path, mode, CACHE_FILE_MODE))
 
             os.replace(temporary, path)
             temporary = None

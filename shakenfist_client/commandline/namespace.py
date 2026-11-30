@@ -86,7 +86,7 @@ def _key_expiry(key):
 
 
 def _key_scopes(key):
-    return ' '.join(key['scopes'])
+    return util.printable(' '.join(key['scopes']))
 
 
 def _key_provenance(key):
@@ -101,7 +101,15 @@ def _key_provenance(key):
     if provenance is None:
         return ''
     if isinstance(provenance, str):
-        return provenance
+        # Escaped, where the dict branch below does not need to be:
+        # json.dumps renders a control character as an escape sequence
+        # of printable characters, and this branch returns whatever the
+        # server sent. Provenance carries sub, jti and claims from an
+        # identity token, so the furthest upstream of it is a
+        # semi-trusted provider. The schema sends an object, which is
+        # why this is the branch nothing exercises and the one worth
+        # being careful in.
+        return util.printable(provenance)
     return json.dumps(provenance, sort_keys=True)
 
 
@@ -156,7 +164,8 @@ def namespace_show(ctx, namespace=None):
             t = PrettyTable(headers)
             t.align = 'l'
             for k in key_details:
-                row = [k['key_name'], _key_expiry(k), _key_scopes(k)]
+                row = [util.printable(k['key_name']), _key_expiry(k),
+                       _key_scopes(k)]
                 if show_provenance:
                     row.append(_key_provenance(k) if 'provenance' in k else '')
                 t.add_row(row)
@@ -168,7 +177,7 @@ def namespace_show(ctx, namespace=None):
             format_string = '    %s'
             print('Key Names:')
             for key in ns['keys']:
-                print(format_string % (key))
+                print(format_string % util.printable(key))
             print()
 
         if 'metadata' in ns and ns['metadata']:
@@ -206,13 +215,13 @@ def namespace_show(ctx, namespace=None):
             print('keyname,name,expiry,scopes')
             for k in key_details:
                 expiry = '' if not k['expiry'] else repr(k['expiry'])
-                print(','.join(['keyname', k['key_name'], expiry,
-                                _key_scopes(k)]))
+                print(','.join(['keyname', util.printable(k['key_name']),
+                                expiry, _key_scopes(k)]))
             if key_details:
                 print()
         elif ns['keys']:
             for key in ns['keys']:
-                print('keyname,%s' % (key))
+                print('keyname,%s' % util.printable(key))
             print()
 
         if 'metadata' in ns and ns['metadata']:
