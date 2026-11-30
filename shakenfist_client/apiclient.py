@@ -483,15 +483,24 @@ def _cached_credential(apiurl=None):
     return None
 
 
-def _unconfigured_advice():
+def _unconfigured_advice(suppress_configuration_lookup):
     """Why no cluster was found, with the remedy that actually applies.
 
-    There are two ways to arrive here and they need different answers.
-    Nobody has logged in and no configuration file names a cluster, in
-    which case the advice is to configure one. Or a login cached
-    several credentials and selected none of them -- which is what
-    store_credential_set() does when an identity satisfies more than
-    one mapping rule -- and every command since has found nothing,
+    Asked nothing when the caller suppressed the configuration lookup.
+    That flag is documented as skipping all five sources, the cache
+    among them, and an embedder which opted out of every one of them
+    should not have its credential cache opened to compose an error
+    message -- nor be sent to "sf-client credential select", when a
+    selection would not have been consulted and so cannot fix anything.
+    The advice has to be gated on the same flag the sources are, or it
+    is the one path which reads the file the flag exists to avoid.
+
+    Otherwise there are two ways to arrive here and they need different
+    answers. Nobody has logged in and no configuration file names a
+    cluster, in which case the advice is to configure one. Or a login
+    cached several credentials and selected none of them -- which is
+    what store_credential_set() does when an identity satisfies more
+    than one mapping rule -- and every command since has found nothing,
     because with no API URL the cache is asked only for its selection.
     "You have not specified the server" is true of that case and
     useless: the person did log in. The remedy is named at login and by
@@ -502,6 +511,9 @@ def _unconfigured_advice():
     failure.
     """
     generic = 'You have not specified the server to communicate with'
+    if suppress_configuration_lookup:
+        return generic
+
     try:
         cache = credentials.read_credentials()
     except credentials.CredentialCacheException:
@@ -711,7 +723,8 @@ class Client:
                     base_url = credential['apiurl']
 
         if not base_url:
-            raise UnconfiguredException(_unconfigured_advice())
+            raise UnconfiguredException(
+                _unconfigured_advice(suppress_configuration_lookup))
 
         self.base_url = base_url
         self.namespace = namespace

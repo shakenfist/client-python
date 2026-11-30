@@ -69,3 +69,59 @@ class SanitizeTerminalBytesTestCase(testtools.TestCase):
         payload = chunk * 10000
         self.assertGreater(len(payload), 1_000_000)
         self.assertEqual(b'a' * 10000, util.sanitize_terminal_bytes(payload))
+
+
+class PrintableTestCase(testtools.TestCase):
+    """What reaches the terminal, when something else wrote part of it.
+
+    Much of what this client renders came from somewhere other than the
+    person reading it: a verification URI and an error description from
+    a semi-trusted identity provider, and a namespace's fields and a
+    key's name, scopes and provenance from a cluster. An escape sequence
+    in any of them would let the sender paint over the rest of the
+    output.
+
+    The neighbour above is the bytes equivalent for a VM's console, with
+    the harder job of removing a whole sequence rather than disarming
+    one. These tests are here rather than in the auth command group's
+    because this is where the function lives.
+    """
+
+    def test_control_characters_do_not_reach_the_terminal(self):
+        self.assertEqual(
+            '[31mnot really red',
+            util.printable('\x1b[31mnot really red'))
+
+    def test_a_carriage_return_cannot_overwrite_the_line(self):
+        self.assertEqual('realHarmless', util.printable('real\rHarmless'))
+
+    def test_the_c1_range_and_delete_go_too(self):
+        self.assertEqual('ab', util.printable('a\x9b\x7fb'))
+
+    def test_layout_survives(self):
+        # A login's messages are laid out with these, so stripping them
+        # would make its instructions run together.
+        self.assertEqual('one\ntwo\tthree',
+                         util.printable('one\ntwo\tthree'))
+
+    def test_ordinary_text_is_untouched(self):
+        self.assertEqual(
+            'To log in, open https://idp.example.com/activate',
+            util.printable('To log in, open https://idp.example.com/activate'))
+
+    def test_single_line_turns_the_layout_into_spaces(self):
+        # A caller printing one record per line has no layout to keep: a
+        # surviving newline there is a second record rather than a line
+        # break, and a value which forges one is a wrong answer the
+        # reader cannot tell from a right one.
+        self.assertEqual('one two three',
+                         util.printable('one\ntwo\tthree', single_line=True))
+
+    def test_single_line_still_escapes(self):
+        self.assertEqual('[2Jcleared',
+                         util.printable('\x1b[2Jcleared', single_line=True))
+
+    def test_single_line_leaves_ordinary_text_alone(self):
+        self.assertEqual('blob.read blob.write',
+                         util.printable('blob.read blob.write',
+                                        single_line=True))

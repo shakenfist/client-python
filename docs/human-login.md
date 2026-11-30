@@ -241,6 +241,13 @@ choose from: a command names an object rather than a namespace, so
 there is no way to work out which credential it wanted, and guessing
 would run it somewhere you did not ask for.
 
+A command run while nothing is selected says so, and names `credential
+list` and `credential select`. It used to report that no server had
+been specified, which was true -- nothing had told it which cluster to
+use -- and useless, because you had just logged in. The advice is only
+given in that case: with nothing cached, or with a selection already
+made, arriving here means something other than the cache is wrong.
+
 ## Logging out
 
 ```bash

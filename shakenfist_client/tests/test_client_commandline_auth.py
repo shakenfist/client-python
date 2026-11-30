@@ -580,31 +580,11 @@ class TellTestCase(testtools.TestCase):
     into messages for the person, so an escape sequence in one would let
     it paint over the rest of the login -- including printing a different
     URI to the one this client thinks it showed.
+
+    What the escaping itself does is tested beside the function, in
+    test_client_util.py. What is tested here is the wiring: that a login
+    says nothing which did not go through it.
     """
-
-    def test_control_characters_do_not_reach_the_terminal(self):
-        self.assertEqual(
-            '[31mnot really red',
-            auth._printable('\x1b[31mnot really red'))
-
-    def test_a_carriage_return_cannot_overwrite_the_line(self):
-        self.assertEqual(
-            'realHarmless',
-            auth._printable('real\rHarmless'))
-
-    def test_the_c1_range_and_delete_go_too(self):
-        self.assertEqual('ab', auth._printable('a\x9b\x7fb'))
-
-    def test_layout_survives(self):
-        # Messages here are laid out with these, so stripping them would
-        # make a login's instructions run together.
-        self.assertEqual('one\ntwo\tthree',
-                         auth._printable('one\ntwo\tthree'))
-
-    def test_ordinary_text_is_untouched(self):
-        self.assertEqual(
-            'To log in, open https://idp.example.com/activate',
-            auth._printable('To log in, open https://idp.example.com/activate'))
 
     def test_tell_sanitises_what_it_says(self):
         # The sanitising lives in _tell() rather than at each site which
@@ -2416,9 +2396,9 @@ class CredentialCommandTestCase(CacheIsolatedTestCase):
         # The document on standard output is separate, and its fields come
         # from the cluster -- a key name embeds the operator-configured
         # issuer name -- so the pretty and comma separated renderers put
-        # them through it at the point of printing. The JSON renderer does
-        # not need to, because json.dumps() escapes a control character
-        # rather than emitting it.
+        # them through _field() at the point of printing. The JSON
+        # renderer does not need to, because json.dumps() escapes a
+        # control character rather than emitting it.
         self._write_cache([self._held('ci', 'one\x1b[31m')])
 
         for output in ('pretty', 'simple'):
@@ -2426,6 +2406,20 @@ class CredentialCommandTestCase(CacheIsolatedTestCase):
 
             self.assertNotIn('\x1b', result.stdout)
             self.assertIn('one[31m', result.stdout)
+
+    def test_a_newline_in_a_field_does_not_forge_a_row(self):
+        # The other half of the same threat, and the reason the document
+        # uses _field() rather than _printable(): this output is one
+        # credential per line, so a newline which survived would print
+        # as a row the cache never held. _printable() keeps newlines for
+        # the prose a login says, which is a different kind of caller.
+        self._write_cache([self._held('ci', 'one\ntwo')])
+
+        lines = self._list(
+            output='simple', args=['--offline']).stdout.strip().split('\n')
+
+        self.assertEqual(2, len(lines), lines)
+        self.assertIn('one two', lines[1])
 
     def test_the_json_document_escapes_rather_than_emitting(self):
         self._write_cache([self._held('ci', 'one\x1b[31m')])

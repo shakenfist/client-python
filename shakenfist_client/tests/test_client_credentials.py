@@ -402,6 +402,37 @@ class CredentialsTestCase(testtools.TestCase):
             credentials.CACHE_FILE_MODE,
             stat.S_IMODE(os.stat(self.path).st_mode))
 
+    def test_a_platform_without_fchmod_refuses_rather_than_tracebacks(self):
+        """Every failure in this module arrives as a CredentialCacheException.
+
+        os.fchmod does not exist on Windows, so an unguarded call would
+        be the one failure here which arrived as an AttributeError
+        naming nothing. The cache is unusable on that platform either
+        way -- os.stat reports 0666 for a writable file, which is what
+        the verification refuses on -- so what the guard decides is
+        whether that arrives as this module's refusal or as a
+        traceback.
+        """
+        original = os.fchmod
+        del os.fchmod
+        self.addCleanup(setattr, os, 'fchmod', original)
+
+        real_mkstemp = tempfile.mkstemp
+
+        def permissive_mkstemp(*args, **kwargs):
+            fd, name = real_mkstemp(*args, **kwargs)
+            os.chmod(name, 0o644)
+            return fd, name
+
+        with mock.patch('shakenfist_client.credentials.tempfile.mkstemp',
+                        permissive_mkstemp):
+            e = self.assertRaises(credentials.CredentialCacheException,
+                                  credentials.write_credentials,
+                                  [cached()], path=self.path)
+
+        self.assertIn(self.path, str(e))
+        self.assertIn('0644', str(e))
+
     def test_a_write_which_cannot_verify_the_mode_refuses(self):
         # The mode of the temporary file is verified rather than
         # assumed, so that a platform where neither mkstemp() nor

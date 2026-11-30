@@ -1683,7 +1683,31 @@ class ApiClientConfigurationLookupTestCase(testtools.TestCase):
         # reachable through the constructor, which would have used the
         # selection, so the advice is asked directly.
         self.cache([self.credential()])
-        self.assertNotIn('credential select', apiclient._unconfigured_advice())
+        self.assertNotIn(
+            'credential select', apiclient._unconfigured_advice(False))
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_suppression_reaches_the_advice_as_well_as_the_sources(self):
+        """The flag documented as skipping all five sources skips this too.
+
+        The advice is composed from the credential cache, so a caller
+        which opted out of every configuration source would otherwise
+        have that file opened on an error path by the one piece of the
+        constructor which did not ask whether it was allowed to -- and
+        be sent to "credential select", when a selection would not have
+        been consulted and so could not fix anything.
+        """
+        self.cache([self.credential(namespace='one'),
+                    self.credential(namespace='two')], current=None)
+
+        with mock.patch('shakenfist_client.credentials.read_credentials') as read:
+            e = self.assertRaises(
+                apiclient.UnconfiguredException, apiclient.Client,
+                suppress_configuration_lookup=True)
+            read.assert_not_called()
+
+        self.assertEqual(
+            'You have not specified the server to communicate with', str(e))
 
     # -- the credential cache's place in the order -------------------------
 
@@ -2319,6 +2343,77 @@ class RequestDeadlineTestCase(testtools.TestCase):
 
         self.assertEqual('success', r)
         self.assertEqual(2, self.mock_actual.call_count)
+
+
+class SensitiveBodyForwardingTestCase(testtools.TestCase):
+    """body_is_sensitive survives the wrapper every route goes through.
+
+    _actual_request_url() is what honours the flag, and _request_url()
+    is the retrying wrapper in front of it -- so the flag is only worth
+    anything if it is forwarded by both call sites in there. The second
+    one, on the re-authentication retry, is the easy one to miss: drop
+    it and every other test in this suite still passes while
+    `namespace add-key` logs the key in the clear on any request which
+    got a 401 first.
+    """
+
+    def setUp(self):
+        super().setUp()
+
+        self.actual = mock.patch(
+            'shakenfist_client.apiclient.Client._actual_request_url')
+        self.mock_actual = self.actual.start()
+        self.addCleanup(self.actual.stop)
+
+        self.capabilities = mock.patch(
+            'shakenfist_client.apiclient.Client._collect_capabilities')
+        self.capabilities.start()
+        self.addCleanup(self.capabilities.stop)
+
+        self.authenticate = mock.patch(
+            'shakenfist_client.apiclient.Client._authenticate',
+            return_value='Bearer notreallyatoken')
+        self.authenticate.start()
+        self.addCleanup(self.authenticate.stop)
+
+    def _client(self):
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.cached_auth = 'Bearer notreallyatoken'
+        return client
+
+    def test_both_attempts_carry_the_flag(self):
+        self.mock_actual.side_effect = [
+            apiclient.UnauthenticatedException(
+                'API unauthenticated', 'POST', '/auth/namespaces/x/keys',
+                401, 'nope'),
+            'success']
+
+        client = self._client()
+        r = client._request_url('POST', '/auth/namespaces/x/keys',
+                                data={'key': 'secretkey'},
+                                body_is_sensitive=True)
+
+        self.assertEqual('success', r)
+        self.assertEqual(2, self.mock_actual.call_count)
+        for call in self.mock_actual.call_args_list:
+            self.assertTrue(call.kwargs.get('body_is_sensitive'),
+                            self.mock_actual.call_args_list)
+
+    def test_an_ordinary_route_forwards_the_default(self):
+        # The negative control: the flag is forwarded rather than
+        # defaulted on, so the test above can fail.
+        self.mock_actual.side_effect = [
+            apiclient.UnauthenticatedException(
+                'API unauthenticated', 'GET', '/instances', 401, 'nope'),
+            'success']
+
+        client = self._client()
+        client._request_url('GET', '/instances')
+
+        for call in self.mock_actual.call_args_list:
+            self.assertFalse(call.kwargs.get('body_is_sensitive'),
+                             self.mock_actual.call_args_list)
 
 
 TRANSIENT_BODY = json.dumps(

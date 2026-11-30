@@ -245,10 +245,17 @@ unparseable falls back to that same number. The flag is library-level:
 [human-login.md](human-login.md) is the reference. These are the
 invariants which read as tidy-up targets:
 
-- The cache file and its directory are **created** with their modes, not
-  created and then `chmod`ed: there must be no instant where a namespace
-  key is in a file another user can open. `credentials.py` says so where
-  somebody would otherwise undo it.
+- The cache file's and directory's modes are **decided by
+  `CACHE_FILE_MODE` and `CACHE_DIRECTORY_MODE`, and applied before the
+  first write**: the directory's by `os.mkdir()`, the file's by
+  `os.fchmod()` on the descriptor `mkstemp()` returns. There must be no
+  instant where a namespace key is in a file another user can open,
+  which is why the file's mode is set on the descriptor rather than on
+  the path -- it is not a create-then-`chmod`, and reading it as one and
+  tidying it away reintroduces the window. The constants must stay
+  wired to those two calls: `CACHE_FILE_MODE` being declared, documented
+  and passed to nothing was the bug, because editing it did nothing at
+  all. `credentials.py` says so where somebody would otherwise undo it.
 - `check_capability()` matches a **whole token**, not a substring, and
   the lookbehind and lookahead are load-bearing: `human-login` is a
   prefix of `human-login-metadata`. Simplifying it back to `in` makes a

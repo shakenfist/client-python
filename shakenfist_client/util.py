@@ -36,7 +36,7 @@ def sanitize_terminal_bytes(data):
     return data
 
 
-def printable(message):
+def printable(message, single_line=False):
     """message without the characters a terminal acts on rather than prints.
 
     Much of what this client renders is supplied by something other than
@@ -50,15 +50,27 @@ def printable(message):
     Newline and tab survive, because the messages here are laid out with
     them. Everything else below 0x20, DEL, and the C1 range go.
 
+    single_line turns those two into spaces instead, for a caller which
+    prints one record per line. There, a surviving newline is not a
+    layout character but a second record: a key name of
+    "evil\nkeyname" renders as what looks like another row of output,
+    and a reader or a script has no way to tell it from one the cluster
+    actually sent. Disarming an escape sequence and forging a record are
+    different halves of the same threat, and the line-oriented output
+    modes need both.
+
     The bytes equivalent is sanitize_terminal_bytes() above, which has a
     harder job: it is given a VM's console output, where a complete
     escape sequence has to be removed rather than merely disarmed. This
     one drops the characters a sequence is built from, so what is left is
     inert whatever it was.
     """
-    return ''.join(
+    text = ''.join(
         c for c in str(message)
         if c in '\n\t' or not (ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f))
+    if single_line:
+        return text.replace('\n', ' ').replace('\t', ' ')
+    return text
 
 
 def render_optional(d, key):

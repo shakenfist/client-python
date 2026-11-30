@@ -84,7 +84,9 @@ CACHE_FORMAT_VERSION = 1
 #
 # The directory's mode is passed to os.mkdir() and the file's to
 # os.fchmod() on the descriptor mkstemp() returns, so each of these
-# decides the mode rather than describing one something else chose.
+# decides the mode rather than describing one something else chose. The
+# fchmod is POSIX only; _write_atomically() says what a platform
+# without it gets instead.
 #
 # A mode argument to mkdir is masked by the process umask, which can
 # only clear bits and never set them, so it cannot come out more
@@ -243,7 +245,21 @@ def _write_atomically(path, document):
             # descriptor, so there is no window in which the path exists
             # at a mode nobody chose, and before anything is written to
             # it.
-            os.fchmod(fd, CACHE_FILE_MODE)
+            #
+            # Guarded because os.fchmod does not exist on Windows, and
+            # an AttributeError from here would be the one failure in
+            # this module which did not arrive as a
+            # CredentialCacheException naming the file. Where it is
+            # missing the verification below is what refuses: Windows
+            # reports 0666 for a writable file, which trips
+            # UNSAFE_FILE_BITS, so the cache is unusable there either
+            # way and this decides only whether that arrives as a
+            # refusal or as a traceback. The mode handling in this
+            # module is POSIX throughout -- owner-only bits, a 0700
+            # directory, a umask which can only clear -- and nothing
+            # here attempts a Windows equivalent of it.
+            if hasattr(os, 'fchmod'):
+                os.fchmod(fd, CACHE_FILE_MODE)
             with os.fdopen(fd, 'w') as f:
                 json.dump(document, f, indent=4, sort_keys=True)
                 f.write('\n')
@@ -258,7 +274,7 @@ def _write_atomically(path, document):
             mode = stat.S_IMODE(os.stat(temporary).st_mode)
             if mode & UNSAFE_FILE_BITS:
                 raise CredentialCacheException(
-                    'Refusing to write %s: the temporary file was created with mode %04o rather than %04o.'
+                    'Refusing to write %s: the temporary file\'s mode is %04o rather than %04o.'
                     % (path, mode, CACHE_FILE_MODE))
 
             os.replace(temporary, path)

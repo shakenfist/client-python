@@ -194,11 +194,30 @@ class LoginFailed(Exception):
     ...
 
 
-# The same function, under the name this module's twenty call sites and
-# its tests already use. It moved to util because the namespace command
-# group renders the same cluster-supplied fields and had no copy of it,
-# and two copies of an escaping rule is how one of them stops matching.
+# The same function, under the name _tell() and the refusal in
+# _request_device_code() use for what a login says. It moved
+# to util because the namespace command group renders the same
+# cluster-supplied fields and had no copy of it, and two copies of an
+# escaping rule is how one of them stops matching.
 _printable = util.printable
+
+
+def _field(value):
+    """A field of the command's document, rather than something said.
+
+    The rows the renderers below print are fields and not prose: one
+    credential per line in the comma separated mode, one per cell in the
+    table. A newline surviving in a namespace or a key name there is not
+    layout, it is a second record -- a name of "evil\nkeyname" prints as
+    a row the cache never held, and a script reading --simple cannot
+    tell it from one that it did.
+
+    _printable() keeps newline and tab because the prose _tell() says is
+    laid out with them. A field has nothing laid out in it, so this is
+    the spelling every field uses and that one is for what a login
+    says.
+    """
+    return util.printable(value, single_line=True)
 
 
 def _tell(message):
@@ -216,8 +235,8 @@ def _tell(message):
 
     The command's document on standard output is a separate matter. Its
     fields come from the cluster rather than from the provider, and the
-    pretty and comma separated renderers put them through _printable()
-    at the point of printing; the JSON renderer does not need to,
+    pretty and comma separated renderers put them through _field() at
+    the point of printing; the JSON renderer does not need to,
     because json.dumps() escapes a control character rather than
     emitting it.
     """
@@ -1405,18 +1424,18 @@ def _show_what_was_minted(ctx, stored):
         print('namespace,key_name,expiry,scopes,current')
         for row in rows:
             print(','.join([
-                _printable(row['namespace']), _printable(row['key_name']),
+                _field(row['namespace']), _field(row['key_name']),
                 '' if not row['expiry'] else repr(row['expiry']),
-                _printable(' '.join(row['scopes'])),
+                _field(' '.join(row['scopes'])),
                 'yes' if row['current'] else 'no']))
 
     else:
         t = PrettyTable(['namespace', 'key name', 'expiry', 'scopes', 'current'])
         t.align = 'l'
         for row in rows:
-            t.add_row([_printable(row['namespace']), _printable(row['key_name']),
+            t.add_row([_field(row['namespace']), _field(row['key_name']),
                        _expiry(row['expiry']),
-                       _printable(' '.join(row['scopes'])),
+                       _field(' '.join(row['scopes'])),
                        'yes' if row['current'] else 'no'])
         print(t)
 
@@ -1745,10 +1764,10 @@ def _show_credential_rows(ctx, rows):
         print('apiurl,namespace,key_name,expiry,scopes,current,source,reason')
         for row in rows:
             print(','.join([
-                _printable(row['apiurl']), _printable(row['namespace']),
-                _printable(row['key_name']),
+                _field(row['apiurl']), _field(row['namespace']),
+                _field(row['key_name']),
                 '' if not row['expiry'] else repr(row['expiry']),
-                _printable(' '.join(row['scopes'])),
+                _field(' '.join(row['scopes'])),
                 'yes' if row['current'] else 'no',
                 row['source'], row['reason']]))
 
@@ -1756,9 +1775,9 @@ def _show_credential_rows(ctx, rows):
         t = PrettyTable(['cluster', 'namespace', 'key name', 'expiry', 'scopes', 'current', 'metadata'])
         t.align = 'l'
         for row in rows:
-            t.add_row([_printable(row['apiurl']), _printable(row['namespace']),
-                       _printable(row['key_name']), _expiry(row['expiry']),
-                       _printable(' '.join(row['scopes'])),
+            t.add_row([_field(row['apiurl']), _field(row['namespace']),
+                       _field(row['key_name']), _expiry(row['expiry']),
+                       _field(' '.join(row['scopes'])),
                        'yes' if row['current'] else 'no',
                        row['source'] if not row['reason'] else '%s (%s)' % (row['source'], row['reason'])])
         print(t)
