@@ -85,8 +85,10 @@ CACHE_FORMAT_VERSION = 1
 # The directory's mode is passed to os.mkdir() and the file's to
 # os.fchmod() on the descriptor mkstemp() returns, so each of these
 # decides the mode rather than describing one something else chose. The
-# fchmod is POSIX only; _write_atomically() says what a platform
-# without it gets instead.
+# fchmod runs inside the fdopen() that wraps that descriptor, so a
+# refusal of it cannot leak one, and still before the first write. It is
+# POSIX only; _write_atomically() says what a platform without it gets
+# instead.
 #
 # A mode argument to mkdir is masked by the process umask, which can
 # only clear bits and never set them, so it cannot come out more
@@ -99,6 +101,15 @@ CACHE_FORMAT_VERSION = 1
 # if it is not owner-only.
 CACHE_DIRECTORY_MODE = 0o700
 CACHE_FILE_MODE = 0o600
+
+# How this module sets a mode on a descriptor, or None where the
+# platform has no such call -- os.fchmod is POSIX only and absent on
+# Windows. Bound here rather than called as os.fchmod() at the site so
+# that the tests for a missing call and for a refused one patch this
+# module. Reaching into os instead would mutate a stdlib module for
+# every other thing running in the interpreter, and a hard exit
+# mid-test would not put it back.
+_FCHMOD = getattr(os, 'fchmod', None)
 
 # How a write names its temporary file. Shared by the write which
 # creates one and the logout which sweeps up any left behind, because
@@ -246,10 +257,10 @@ def _write_atomically(path, document):
             # at a mode nobody chose, and before anything is written to
             # it.
             #
-            # Guarded because os.fchmod does not exist on Windows, and
-            # an AttributeError from here would be the one failure in
-            # this module which did not arrive as a
-            # CredentialCacheException naming the file. Where it is
+            # Guarded through _FCHMOD, which is None where os.fchmod
+            # does not exist, because an AttributeError from here would
+            # be the one failure in this module which did not arrive as
+            # a CredentialCacheException naming the file. Where it is
             # missing the verification below is what refuses: Windows
             # reports 0666 for a writable file, which trips
             # UNSAFE_FILE_BITS, so the cache is unusable there either
@@ -258,9 +269,22 @@ def _write_atomically(path, document):
             # module is POSIX throughout -- owner-only bits, a 0700
             # directory, a umask which can only clear -- and nothing
             # here attempts a Windows equivalent of it.
-            if hasattr(os, 'fchmod'):
-                os.fchmod(fd, CACHE_FILE_MODE)
+            #
+            # Inside the fdopen() rather than before it, so that the
+            # descriptor is closed on every path. Called on the file
+            # object's own descriptor, and before the first write, so
+            # both properties above still hold: the mode is set on the
+            # descriptor and not on the path, and nothing has been
+            # written when it is set. Before the move it ran between
+            # mkstemp() and fdopen(), where an OSError -- EPERM on some
+            # filesystems, EROFS, a sandbox refusing the call -- became
+            # a CredentialCacheException with the descriptor still open,
+            # the one path in this function that leaked one. The CLI
+            # exits straight afterwards; write_credentials() is library
+            # surface an embedder can call in a loop.
             with os.fdopen(fd, 'w') as f:
+                if _FCHMOD is not None:
+                    _FCHMOD(f.fileno(), CACHE_FILE_MODE)
                 json.dump(document, f, indent=4, sort_keys=True)
                 f.write('\n')
                 f.flush()

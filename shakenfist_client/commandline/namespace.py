@@ -16,25 +16,15 @@ def longest_str(d):
     return max(len(k) for k in d)
 
 
-def _field(value):
-    r"""A cluster supplied field, rendered safely in any output mode.
-
-    Everything this command group prints about a namespace, its keys,
-    its events and its claims comes from the cluster, and none of it is
-    prose: each is a set of fields printed one per line, one per comma
-    separated row, or one per table cell. So every one of them goes
-    through the same rule rather than each call site choosing. The
-    escaping disarms a sequence which would otherwise paint over the
-    rest of the output, and dropping the layout characters stops a
-    value forging a record of its own -- a key name of "evil\nkeyname"
-    would otherwise print as a second row the cluster never sent, in
-    the output mode most likely to be read by a script.
-
-    One rule for the module because there is no field here a newline or
-    a tab belongs in. util.printable() keeps them by default for the
-    login prose it was written for, which is the other kind of caller.
-    """
-    return util.printable(value, single_line=True)
+# Everything this command group prints about a namespace, its keys, its
+# events and its claims comes from the cluster, and none of it is prose:
+# each is a set of fields printed one per line, one per comma separated
+# row, or one per table cell. So every one of them goes through
+# util.field(), which says why. The local name is kept because it is
+# used at forty call sites and reads as part of the rendering, but it is
+# the shared function and not a copy of it -- a wrapper with a rationale
+# of its own is how the two command groups would drift apart again.
+_field = util.field
 
 
 @click.group(help='Namespace commands')
@@ -326,7 +316,14 @@ def namespace_get_metadata(ctx, namespace=None):
     metadata = ctx.obj['CLIENT'].get_namespace_metadata(namespace)
 
     if ctx.obj['OUTPUT'] == 'json':
-        return metadata
+        # Printed, not returned. Click discards a command's return value
+        # in standalone mode and main.py installs no result callback, so
+        # returning it emitted nothing at all -- in the one verb the
+        # escaping documentation sends a reader to, because metadata is
+        # free-form text which may hold a comma the comma separated
+        # modes cannot quote.
+        print(json.dumps(metadata, indent=4, sort_keys=True))
+        return
 
     format_string = '%-12s: %s'
     if ctx.obj['OUTPUT'] == 'simple':

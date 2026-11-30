@@ -474,6 +474,63 @@ class NamespaceKeyRenderingTestCase(testtools.TestCase):
         self.assertNotIn('\x1b', printed)
         self.assertIn(self.DISARMED, printed)
 
+    def test_the_metadata_verb_emits_parseable_json(self):
+        """The mode the escaping documentation sends a reader to.
+
+        The comma separated modes are not quoted CSV, so a field holding
+        a comma shifts every column after it (#472), and the documented
+        answer is --output json. This verb returned the metadata instead
+        of printing it, and click discards a command's return value in
+        standalone mode -- so for the one field most likely to hold a
+        comma, the documented answer emitted nothing at all.
+
+        Asserted by parsing rather than by matching text: what the
+        documentation promises is a document something else can read,
+        and the escaping deliberately does not apply here because
+        json.dumps() does that job.
+        """
+        hostile = {'note': 'a,b\nc\td', self.HOSTILE: self.HOSTILE}
+        printed = self._invoke(
+            ['get-metadata', 'testspace'], output='json',
+            get_namespace_metadata=hostile)
+
+        self.assertEqual(hostile, json.loads(printed))
+        self.assertNotIn('\x1b[2J', json.loads(printed)['note'])
+
+    def test_the_metadata_column_is_measured_after_escaping(self):
+        """A stripped character must not shift the column beside it.
+
+        The pretty block aligns the values on the longest escaped key.
+        Measuring the keys before escaping would leave the widths one
+        column too wide per character removed -- which no assertion
+        about escaping would catch, because the escaping itself would
+        still be correct.
+        """
+        printed = self._show([], output='pretty',
+                             metadata={self.HOSTILE: 'v', 'kb': 'w'})
+
+        # The hostile key escapes one character shorter than it arrived,
+        # so measuring before escaping pads every row one column too
+        # wide. Both rows align, and on the escaped width: four spaces
+        # of indent plus len(DISARMED).
+        rows = [line for line in printed.splitlines()
+                if line.startswith('    ') and ': ' in line]
+        self.assertEqual(2, len(rows), printed)
+        self.assertEqual({4 + len(self.DISARMED)},
+                         {row.index(': ') for row in rows}, printed)
+
+    def test_a_bidi_override_in_a_rendered_field_does_not_reach_the_terminal(self):
+        # Trojan Source in the field a tenant controls. Covered at the
+        # helper too, but a renderer which stopped calling the helper
+        # would pass that test and fail this one.
+        for output in ('pretty', 'simple'):
+            printed = self._show(
+                [self._key(key_name='admin\u202eresu')], output=output,
+                metadata={'note': 'a\u2028b'})
+            self.assertNotIn('\u202e', printed, output)
+            self.assertNotIn('\u2028', printed, output)
+            self.assertIn('adminresu', printed, output)
+
     def test_the_names_only_fallback_is_escaped_too(self):
         # An older cluster cannot answer the metadata call, so the bare
         # name list is what gets printed -- and it is cluster supplied

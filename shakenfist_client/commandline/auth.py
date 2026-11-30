@@ -202,22 +202,13 @@ class LoginFailed(Exception):
 _printable = util.printable
 
 
-def _field(value):
-    r"""A field of the command's document, rather than something said.
-
-    The rows the renderers below print are fields and not prose: one
-    credential per line in the comma separated mode, one per cell in the
-    table. A newline surviving in a namespace or a key name there is not
-    layout, it is a second record -- a name of "evil\nkeyname" prints as
-    a row the cache never held, and a script reading --simple cannot
-    tell it from one that it did.
-
-    _printable() keeps newline and tab because the prose _tell() says is
-    laid out with them. A field has nothing laid out in it, so this is
-    the spelling every field uses and that one is for what a login
-    says.
-    """
-    return util.printable(value, single_line=True)
+# The rows the renderers below print are fields and not prose: one
+# credential per line in the comma separated mode, one per cell in the
+# table. They go through util.field(), which says why, and _printable()
+# above is for what a login *says*. Both are the shared functions under
+# local names rather than copies of them, because a copy per command
+# group is the drift that moved printable() here in the first place.
+_field = util.field
 
 
 def _tell(message):

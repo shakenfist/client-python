@@ -851,6 +851,16 @@ class Client:
         than merely describing one. _authenticate() avoids this method
         altogether for the same reason; a route which needs the status
         code mapping here cannot do that, so it says so instead.
+
+        The flag covers logging and nothing else. A non-2xx response is
+        still raised as an APIException carrying r.text, whatever the
+        flag says, and the CLI prints that text -- so the one remaining
+        way a body from one of these routes reaches a terminal is a
+        server which echoed the submitted key into an error message.
+        Redacting it would cost the diagnostics the exception exists
+        for, on every ordinary failure, to guard against a server
+        behaviour this client does not have; the choice is deliberate
+        rather than overlooked.
         """
         url = self.base_url + url
 
