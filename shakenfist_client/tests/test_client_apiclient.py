@@ -1670,11 +1670,74 @@ class ApiClientConfigurationLookupTestCase(testtools.TestCase):
         self.assertIn('sf-client credential select', str(e))
 
     @mock.patch.dict('os.environ', {}, clear=True)
+    def test_one_unselected_credential_is_not_called_ambiguous(self):
+        """The single credential case, which is reached by expiry.
+
+        read_credentials() drops an expired credential and drops the
+        selection naming it with it, so a login which cached two and had
+        the selected one expire arrives here with exactly one live
+        credential and no selection. Nothing is ambiguous then, so the
+        message must not say the client cannot tell which was meant, and
+        must not say "1 credentials"; and it sends the person to select
+        rather than to a listing holding one row.
+        """
+        self.cache([self.credential(namespace='one')], current=None)
+
+        e = self.assertRaises(apiclient.UnconfiguredException, apiclient.Client)
+        self.assertIn('cached one credential and it is not selected', str(e))
+        self.assertIn('sf-client credential select', str(e))
+        self.assertNotIn('1 credentials', str(e))
+        self.assertNotIn('credential list', str(e))
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_the_advice_names_no_credential_of_the_cache(self):
+        """The advice is an exception message, and carries no cluster text.
+
+        A namespace and a key name in the cache came from the cluster's
+        mapping rules, and whoever catches this renders it to a
+        terminal. util imports apiclient, so printable() cannot be
+        reached from there to escape them -- which is why the messages
+        are built from the count alone. A namespace which reached the
+        string would be the one unescaped cluster-supplied field left in
+        the client's terminal output.
+        """
+        # Distinctive rather than realistic, so that the absence being
+        # asserted cannot be a substring of the advice's own prose --
+        # "namespace" contains "space".
+        hostile = 'mapped-rule-7f3\x1b[2Jcleared'
+        for held in ([self.credential(namespace=hostile)],
+                     [self.credential(namespace=hostile),
+                      self.credential(namespace='two')]):
+            self.cache(held, current=None)
+            advice = apiclient._unconfigured_advice(False)
+            self.assertNotIn(hostile, advice)
+            self.assertNotIn('mapped-rule-7f3', advice)
+            self.assertNotIn('\x1b', advice)
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_an_unreadable_cache_leaves_the_advice_generic(self):
+        # Not reachable through the constructor -- an unreadable cache
+        # raises during the configuration lookup, before base_url is
+        # found to be empty -- so the guard is exercised by calling the
+        # advice directly. It matters because the function is also
+        # called directly and because the file can change between the
+        # constructor's read and this one.
+        with mock.patch('shakenfist_client.credentials.read_credentials',
+                        side_effect=credentials.CredentialCacheException('nope')):
+            self.assertEqual(
+                'You have not specified the server to communicate with',
+                apiclient._unconfigured_advice(False))
+
+    @mock.patch.dict('os.environ', {}, clear=True)
     def test_the_advice_stays_generic_when_nothing_was_cached(self):
         # Nobody has logged in, so naming the credential verbs would
-        # send them somewhere with nothing in it.
+        # send them somewhere with nothing in it. Byte for byte the
+        # message this raised before the advice existed: an embedder may
+        # be matching on it, and the cache is the only thing that earns
+        # a longer one.
         e = self.assertRaises(apiclient.UnconfiguredException, apiclient.Client)
-        self.assertNotIn('credential select', str(e))
+        self.assertEqual(
+            'You have not specified the server to communicate with', str(e))
 
     @mock.patch.dict('os.environ', {}, clear=True)
     def test_the_advice_stays_generic_when_a_credential_is_selected(self):

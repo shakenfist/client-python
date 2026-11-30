@@ -407,6 +407,73 @@ class NamespaceKeyRenderingTestCase(testtools.TestCase):
             self.assertNotIn('\x1b', printed, output)
             self.assertIn(self.DISARMED, printed, output)
 
+    def test_a_created_claim_prints_an_escaped_uuid(self):
+        # The one field this verb prints outside the JSON mode, and the
+        # only one in the module which was reaching the terminal raw.
+        # Scripts read it with $(...), which makes it the worst place for
+        # a value to forge a line of its own.
+        printed = self._invoke(
+            ['claim', 'create', 'testspace', '--cpus', '4',
+             '--memory-mb', '1024', '--disk-gb', '10',
+             '--expires-in', '3600'], output='simple',
+            create_namespace_claim=dict(CLAIM, uuid=self.HOSTILE))
+        self.assertNotIn('\x1b', printed)
+        self.assertIn(self.DISARMED, printed)
+
+    def test_an_event_duration_is_escaped_like_the_fields_beside_it(self):
+        """A number on the wire is still a cluster-supplied field.
+
+        The schema sends a float, so this renders identically for every
+        event a cluster actually sends. It is here because the rule this
+        class states is that every field goes through _field(), and a
+        field whose escaping rests on the sender choosing to send a
+        number is not covered by it -- the node, message and extra
+        beside it in the same row are no more structured than this.
+        """
+        for output in ('pretty', 'simple'):
+            printed = self._invoke(
+                ['events', 'testspace'], output=output,
+                get_namespace_events=[
+                    {'timestamp': 1755300000.0, 'fqdn': 'node1',
+                     'duration': self.HOSTILE, 'message': 'started',
+                     'extra': ''}])
+            self.assertNotIn('\x1b', printed, output)
+            self.assertIn(self.DISARMED, printed, output)
+
+    def test_the_provenance_object_is_neutralised_by_json_dumps(self):
+        """Why the dict branch of _key_provenance() needs no _field().
+
+        json.dumps() with ensure_ascii at its default escapes every
+        character outside 0x20-0x7e, which is the whole of C0, DEL and
+        C1 -- so the branch which renders a provenance object has an
+        encoder in front of it doing the same job. Pinned here because
+        the alternative is a reader re-deriving it from the stdlib, and
+        DEL in particular looks like an exception to the rule when read
+        as ">= 0x20".
+        """
+        hostile = {'sub': 'user\x1b[2Jcleared', 'jti': 'id\x7fdel',
+                   'nested': ['a\x9fb', 'c\x00d']}
+        printed = self._invoke(
+            ['show', 'testspace'], output='pretty',
+            get_namespace={'name': 'testspace', 'state': 'created',
+                           'keys': ['ordinary'], 'metadata': {}, 'trust': {}},
+            get_namespace_keys=[self._key(provenance=hostile)])
+        for char in ('\x1b', '\x7f', '\x9f', '\x00'):
+            self.assertNotIn(char, printed, repr(char))
+        self.assertIn('u001b', printed)
+        self.assertIn('u007f', printed)
+
+    def test_the_provenance_string_fallback_is_escaped(self):
+        # The branch the schema does not exercise, where there is no
+        # encoder in front of the value at all.
+        printed = self._invoke(
+            ['show', 'testspace'], output='pretty',
+            get_namespace={'name': 'testspace', 'state': 'created',
+                           'keys': ['ordinary'], 'metadata': {}, 'trust': {}},
+            get_namespace_keys=[self._key(provenance=self.HOSTILE)])
+        self.assertNotIn('\x1b', printed)
+        self.assertIn(self.DISARMED, printed)
+
     def test_the_names_only_fallback_is_escaped_too(self):
         # An older cluster cannot answer the metadata call, so the bare
         # name list is what gets printed -- and it is cluster supplied

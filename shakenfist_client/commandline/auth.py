@@ -203,7 +203,7 @@ _printable = util.printable
 
 
 def _field(value):
-    """A field of the command's document, rather than something said.
+    r"""A field of the command's document, rather than something said.
 
     The rows the renderers below print are fields and not prose: one
     credential per line in the comma separated mode, one per cell in the

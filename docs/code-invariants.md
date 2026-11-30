@@ -282,3 +282,53 @@ invariants which read as tidy-up targets:
   login would send a pinned key to a host nobody named -- which can only
   refuse it, after the secret has already crossed to it. The cache then
   supplies the cluster and never either half of the credential.
+
+## Rendering What Something Else Supplied
+
+[namespace-keys.md](namespace-keys.md) and
+[human-login.md](human-login.md) describe what these fields are. The
+invariant is about who escapes them, and it reads as two helpers doing
+one job:
+
+- There are **two spellings on purpose**, and collapsing them to one
+  reintroduces a bug. `util.printable()` drops the characters a
+  terminal escape sequence is built from -- everything below `0x20`,
+  `DEL`, and the C1 range -- but **keeps newline and tab**, because it
+  was written for the prose a login says to a person and that prose is
+  laid out with them. `printable(single_line=True)`, spelled `_field()`
+  in `commandline/namespace.py` and `commandline/auth.py`, turns those
+  two into spaces as well. Every rendered field goes through the second
+  one. Dropping `single_line=True` because "printable already strips
+  the control characters" leaves a value able to **forge a record**: a
+  key name of `evil\nkeyname` prints as a second row the cluster never
+  sent, in the comma separated mode most likely to be read by a script.
+  Disarming a sequence and forging a record are two halves of one
+  threat and need both halves of the rule.
+- **Every field, not every value a reader thinks is structured.** The
+  rule is that each field one of those command groups renders outside
+  the JSON mode is escaped -- including the ones the schema sends as a
+  number, such as an event's `duration` and a claim's `uuid`. A field
+  whose safety rests on the sender having chosen to send a number is
+  not covered by the rule, and it is the field a reader tidies the call
+  away from.
+- **The JSON renderers need neither.** `json.dumps()` with
+  `ensure_ascii` at its default escapes every character outside
+  `0x20-0x7e`, which is the whole of C0, `DEL` and C1. This is why
+  `_key_provenance()` escapes its string fallback and not the object
+  branch the schema actually sends, and why `--output json` is the
+  answer to a field which may contain a comma: the comma separated
+  modes have never been quoted CSV, which is a property of the format
+  rather than of the value.
+- `apiclient.py` composes **no cluster-supplied text into an error
+  message**, which is why `_unconfigured_advice()` counts the cached
+  credentials rather than naming one. `util` imports `apiclient`, so
+  `printable()` cannot be reached from there, and an error path is the
+  wrong place to invert that import.
+- The scope is **two command groups**, not ten. The other nine render
+  cluster-supplied fields raw, which is
+  [#471](https://github.com/shakenfist/client-python/issues/471), and
+  separator quoting is
+  [#472](https://github.com/shakenfist/client-python/issues/472).
+  `sanitize_terminal_bytes()` is the unrelated bytes-level cousin for a
+  VM's console output, where a whole sequence has to be removed rather
+  than merely disarmed.

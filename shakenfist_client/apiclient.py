@@ -498,13 +498,32 @@ def _unconfigured_advice(suppress_configuration_lookup):
     Otherwise there are two ways to arrive here and they need different
     answers. Nobody has logged in and no configuration file names a
     cluster, in which case the advice is to configure one. Or a login
-    cached several credentials and selected none of them -- which is
-    what store_credential_set() does when an identity satisfies more
-    than one mapping rule -- and every command since has found nothing,
-    because with no API URL the cache is asked only for its selection.
+    cached credentials and selected none of them -- which is what
+    store_credential_set() does when an identity satisfies more than one
+    mapping rule -- and every command since has found nothing, because
+    with no API URL the cache is asked only for its selection.
     "You have not specified the server" is true of that case and
     useless: the person did log in. The remedy is named at login and by
     nothing afterwards, which is where somebody gets stuck.
+
+    One unselected credential is the same dead end and not the same
+    sentence. It is reached without any contrivance, because
+    read_credentials() drops an expired credential and drops the
+    selection naming it along with it, so a login which cached two and
+    had one expire leaves exactly this. Nothing is ambiguous there: the
+    advice says the credential is not selected rather than that the
+    client cannot tell which was meant, and sends the person straight to
+    "credential select" rather than to a listing of one row.
+
+    Neither message names the credential, though naming it would read
+    better. The namespace and the key name in the cache came from the
+    cluster's mapping rules, and this string is an exception message
+    rendered to a terminal by whoever catches it -- the same place
+    commandline/namespace.py and commandline/auth.py put every
+    cluster-supplied field through _field() before printing. util
+    imports this module, so printable() cannot be called from here, and
+    an error path is the wrong place to invert that. The count is
+    computed here and carries nothing.
 
     A cache which cannot be read is left to say so on the next command
     that reads it properly. Advice is not worth turning into a second
@@ -522,12 +541,21 @@ def _unconfigured_advice(suppress_configuration_lookup):
     if not cache or not cache['credentials'] or cache['current']:
         return generic
 
+    held = cache['credentials']
+    if len(held) == 1:
+        return (
+            '%s. A login cached one credential and it is not selected, so no '
+            'command can tell which cluster and namespace you mean. Run '
+            '"sf-client credential select" to use it, or pass --apiurl to '
+            'name the cluster.'
+            % generic)
+
     return (
         '%s. A login cached %d credentials and none of them is selected, so '
         'no command can tell which cluster and namespace you mean. Run '
         '"sf-client credential list" to see them and "sf-client credential '
         'select" to choose one, or pass --apiurl to name the cluster.'
-        % (generic, len(cache['credentials'])))
+        % (generic, len(held)))
 
 
 class Client:

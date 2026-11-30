@@ -37,7 +37,7 @@ def sanitize_terminal_bytes(data):
 
 
 def printable(message, single_line=False):
-    """message without the characters a terminal acts on rather than prints.
+    r"""message without the characters a terminal acts on rather than prints.
 
     Much of what this client renders is supplied by something other than
     the person reading it: a verification URI, a user code, an OAuth

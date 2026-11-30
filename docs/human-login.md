@@ -248,6 +248,19 @@ use -- and useless, because you had just logged in. The advice is only
 given in that case: with nothing cached, or with a selection already
 made, arriving here means something other than the cache is wrong.
 
+Where exactly one credential is cached and unselected the advice names
+only `credential select`, because there is nothing to choose between
+and a listing would hold one row. You can reach that without ever
+having had two credentials selectable at once: a login which cached
+two, with the selected one since expired, leaves the other alive and
+nothing selected, since dropping an expired credential drops a
+selection naming it as well.
+
+Neither message names the credential it found. The namespace and key
+name in the cache came from the cluster's mapping rules, and this one
+string is rendered by whoever catches the error rather than by the
+command groups which escape every cluster-supplied field they print.
+
 ## Logging out
 
 ```bash

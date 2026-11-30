@@ -17,18 +17,18 @@ def longest_str(d):
 
 
 def _field(value):
-    """A cluster supplied field, rendered safely in any output mode.
+    r"""A cluster supplied field, rendered safely in any output mode.
 
     Everything this command group prints about a namespace, its keys,
     its events and its claims comes from the cluster, and none of it is
     prose: each is a set of fields printed one per line, one per comma
     separated row, or one per table cell. So every one of them goes
-    through the same rule rather than each call site choosing. The escaping disarms a sequence which
-    would otherwise paint over the rest of the output, and dropping the
-    layout characters stops a value forging a record of its own -- a key
-    name of "evil\nkeyname" would otherwise print as a second row the
-    cluster never sent, in the output mode most likely to be read by a
-    script.
+    through the same rule rather than each call site choosing. The
+    escaping disarms a sequence which would otherwise paint over the
+    rest of the output, and dropping the layout characters stops a
+    value forging a record of its own -- a key name of "evil\nkeyname"
+    would otherwise print as a second row the cluster never sent, in
+    the output mode most likely to be read by a script.
 
     One rule for the module because there is no field here a newline or
     a tab belongs in. util.printable() keeps them by default for the
@@ -124,13 +124,15 @@ def _key_provenance(key):
         return ''
     if isinstance(provenance, str):
         # Escaped, where the dict branch below does not need to be:
-        # json.dumps renders a control character as an escape sequence
-        # of printable characters, and this branch returns whatever the
-        # server sent. Provenance carries sub, jti and claims from an
-        # identity token, so the furthest upstream of it is a
-        # semi-trusted provider. The schema sends an object, which is
-        # why this is the branch nothing exercises and the one worth
-        # being careful in.
+        # json.dumps() with ensure_ascii left at its default escapes
+        # every character outside 0x20-0x7e, which is the whole of C0,
+        # DEL and C1, so it renders a control character as an escape
+        # sequence of printable characters. This branch returns whatever
+        # the server sent and has no such encoder in front of it.
+        # Provenance carries sub, jti and claims from an identity token,
+        # so the furthest upstream of it is a semi-trusted provider. The
+        # schema sends an object, which is why this is the branch
+        # nothing exercises and the one worth being careful in.
         return _field(provenance)
     return json.dumps(provenance, sort_keys=True)
 
@@ -401,8 +403,9 @@ def _show_events(ctx, fetch):
         x.field_names = ['timestamp', 'node', 'duration', 'message', 'extra']
         for e in events:
             e['timestamp'] = datetime.datetime.fromtimestamp(e['timestamp'])
-            x.add_row([e['timestamp'], _field(e['fqdn']), e['duration'],
-                       _field(e['message']), _field(e.get('extra', ''))])
+            x.add_row([e['timestamp'], _field(e['fqdn']),
+                       _field(e['duration']), _field(e['message']),
+                       _field(e.get('extra', ''))])
         print(x)
 
     elif ctx.obj['OUTPUT'] == 'simple':
@@ -410,8 +413,9 @@ def _show_events(ctx, fetch):
         for e in events:
             e['timestamp'] = datetime.datetime.fromtimestamp(e['timestamp'])
             print('%s,%s,%s,%s,%s'
-                  % (e['timestamp'], _field(e['fqdn']), e['duration'],
-                     _field(e['message']), _field(e.get('extra', ''))))
+                  % (e['timestamp'], _field(e['fqdn']),
+                     _field(e['duration']), _field(e['message']),
+                     _field(e.get('extra', ''))))
 
     elif ctx.obj['OUTPUT'] == 'json':
         print(json.dumps(events, indent=4, sort_keys=True))
@@ -603,7 +607,7 @@ def claim_create(ctx, namespace=None, cpus=None, memory_mb=None,
     if ctx.obj['OUTPUT'] == 'json':
         print(json.dumps(c, indent=4, sort_keys=True))
     else:
-        print(c['uuid'])
+        print(_field(c['uuid']))
 
 
 @claim.command(name='update',
