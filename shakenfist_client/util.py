@@ -36,6 +36,96 @@ def sanitize_terminal_bytes(data):
     return data
 
 
+# Characters a terminal or a pager acts on which are outside the C0, DEL
+# and C1 ranges, and so survive the ordinal test in printable().
+#
+# The bidirectional overrides and isolates are Trojan Source
+# (CVE-2021-42574): they reorder what is displayed without changing what
+# was sent, so a namespace name can be made to read as a different one,
+# and an override left unterminated carries past the end of the field
+# into the rest of the line. The line and paragraph separators are
+# treated as line breaks by several pagers and editors, which is the
+# record forging single_line exists to stop, spelled in a character the
+# newline test does not see.
+#
+# Dropped outright in both modes, where newline and tab are kept in one
+# of them: this client lays nothing out with these, so there is no
+# caller whose output they belong in. The cost is that a metadata value
+# holding genuine right-to-left prose no longer renders in the right
+# order -- it renders as its stored character order instead, which is
+# the trade this module makes everywhere, and --output json is the
+# faithful mode. What this client renders is identifiers, scopes,
+# states and operator-set metadata, so paying that for a name which
+# cannot lie about itself is the right way round.
+_UNICODE_DISPLAY_CONTROLS = frozenset(
+    '\u202a\u202b\u202c\u202d\u202e'      # LRE RLE PDF LRO RLO
+    '\u2066\u2067\u2068\u2069'             # LRI RLI FSI PDI
+    '\u2028\u2029')                          # LINE / PARAGRAPH SEPARATOR
+
+
+def printable(message, single_line=False):
+    r"""message without the characters a terminal acts on rather than prints.
+
+    Much of what this client renders is supplied by something other than
+    the person reading it: a verification URI, a user code, an OAuth
+    error and its description from a semi-trusted identity provider, and
+    a namespace key's name, scopes and provenance from a cluster. An
+    escape sequence in any of those would let the sender paint what it
+    liked over the rest of the output, including a different URI to the
+    one this client believes it printed.
+
+    Newline and tab survive, because the messages here are laid out with
+    them. Everything else below 0x20, DEL, and the C1 range go.
+
+    single_line turns those two into spaces instead, for a caller which
+    prints one record per line. There, a surviving newline is not a
+    layout character but a second record: a key name of
+    "evil\nkeyname" renders as what looks like another row of output,
+    and a reader or a script has no way to tell it from one the cluster
+    actually sent. Disarming an escape sequence and forging a record are
+    different halves of the same threat, and the line-oriented output
+    modes need both.
+
+    The bytes equivalent is sanitize_terminal_bytes() above, which has a
+    harder job: it is given a VM's console output, where a complete
+    escape sequence has to be removed rather than merely disarmed. This
+    one drops the characters a sequence is built from, so what is left is
+    inert whatever it was.
+    """
+    text = ''.join(
+        c for c in str(message)
+        if c in '\n\t' or not (ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f
+                               or c in _UNICODE_DISPLAY_CONTROLS))
+    if single_line:
+        return text.replace('\n', ' ').replace('\t', ' ')
+    return text
+
+
+def field(value):
+    r"""A field of a command's output, rendered safely in any mode.
+
+    The spelling every rendered field uses, and the reason it is here
+    rather than in each command group: printable() moved to this module
+    because two copies of an escaping rule is how one of them stops
+    matching, and a per-module wrapper around it is the same bug one
+    level up. #471 extends the rule to nine more command groups, which
+    would otherwise be nine more copies of this line.
+
+    A field is not prose. The rows a renderer prints are one record per
+    line in the comma separated modes and one per cell in a table, so a
+    surviving newline is not layout but a second record -- a key name of
+    "evil\nkeyname" prints as a row the cluster never sent, and neither
+    a reader nor a script can tell it from one that it did. printable()
+    keeps newline and tab by default because the prose a login says to a
+    person is laid out with them, which is the other kind of caller and
+    the only one.
+
+    The --json renderers call neither: json.dumps() with ensure_ascii at
+    its default escapes every character outside 0x20-0x7e.
+    """
+    return printable(value, single_line=True)
+
+
 def render_optional(d, key):
     """Render d[key] for display, distinguishing absent from empty.
 

@@ -63,7 +63,8 @@ about to change before changing it:
 | Agent operation deadlines | three budgets kept apart, `is not None` rather than truthiness, one poller | `--help` on `instance execute` / `upload` / `download` |
 | Agent operation dependencies | `depends_on` versus `runs_after`, a gate that raises, `await_seconds=0` as the submission idiom | docstrings on `agent_dependency()` and `await_agent_chain()` |
 | Transient capacity retry | the body marker is the whole gate, two non-redundant bounds | `docs/transient-capacity-retry.md` |
-| Human login and the credential cache | modes at creation, whole-token capability match, where the cache sits in precedence | `docs/human-login.md` |
+| Human login and the credential cache | modes from the constants applied before the first write, whole-token capability match, where the cache sits in precedence | `docs/human-login.md` |
+| Rendering cluster-supplied fields (`util.py`, `commandline/namespace.py`, `commandline/auth.py`) | two escaping spellings that are not interchangeable and live in `util.py`, three classes of character not two, every field including the numeric ones, no cluster text in an error message, every JSON branch prints | `docs/namespace-keys.md`, `docs/human-login.md` |
 
 ## Code Conventions
 

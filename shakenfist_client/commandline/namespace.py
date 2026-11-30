@@ -16,6 +16,17 @@ def longest_str(d):
     return max(len(k) for k in d)
 
 
+# Everything this command group prints about a namespace, its keys, its
+# events and its claims comes from the cluster, and none of it is prose:
+# each is a set of fields printed one per line, one per comma separated
+# row, or one per table cell. So every one of them goes through
+# util.field(), which says why. The local name is kept because it is
+# used at forty call sites and reads as part of the rendering, but it is
+# the shared function and not a copy of it -- a wrapper with a rationale
+# of its own is how the two command groups would drift apart again.
+_field = util.field
+
+
 @click.group(help='Namespace commands')
 def namespace():
     pass
@@ -35,13 +46,14 @@ def namespace_list(ctx):
         x = PrettyTable()
         x.field_names = ['name', 'state', 'trusted namespaces']
         for n in namespaces:
-            x.add_row([n['name'], n['state'], ' '.join(n['trust']['full'])])
+            x.add_row([_field(n['name']), _field(n['state']),
+                       _field(' '.join(n['trust']['full']))])
         print(x)
 
     elif ctx.obj['OUTPUT'] == 'simple':
         print('name,state')
         for n in namespaces:
-            print('{},{}'.format(n['name'], n['state']))
+            print('{},{}'.format(_field(n['name']), _field(n['state'])))
 
     elif ctx.obj['OUTPUT'] == 'json':
         print(json.dumps(namespaces, indent=4, sort_keys=True))
@@ -86,7 +98,7 @@ def _key_expiry(key):
 
 
 def _key_scopes(key):
-    return ' '.join(key['scopes'])
+    return _field(' '.join(key['scopes']))
 
 
 def _key_provenance(key):
@@ -101,7 +113,17 @@ def _key_provenance(key):
     if provenance is None:
         return ''
     if isinstance(provenance, str):
-        return provenance
+        # Escaped, where the dict branch below does not need to be:
+        # json.dumps() with ensure_ascii left at its default escapes
+        # every character outside 0x20-0x7e, which is the whole of C0,
+        # DEL and C1, so it renders a control character as an escape
+        # sequence of printable characters. This branch returns whatever
+        # the server sent and has no such encoder in front of it.
+        # Provenance carries sub, jti and claims from an identity token,
+        # so the furthest upstream of it is a semi-trusted provider. The
+        # schema sends an object, which is why this is the branch
+        # nothing exercises and the one worth being careful in.
+        return _field(provenance)
     return json.dumps(provenance, sort_keys=True)
 
 
@@ -138,7 +160,7 @@ def namespace_show(ctx, namespace=None):
     elif ctx.obj['OUTPUT'] == 'pretty':
         format_string = '%-14s: %s'
         for key in ['name', 'state']:
-            print(format_string % (key, ns[key]))
+            print(format_string % (key, _field(ns[key])))
         print()
 
         # The detail list is authoritative where it was served at all, so
@@ -156,7 +178,8 @@ def namespace_show(ctx, namespace=None):
             t = PrettyTable(headers)
             t.align = 'l'
             for k in key_details:
-                row = [k['key_name'], _key_expiry(k), _key_scopes(k)]
+                row = [_field(k['key_name']), _key_expiry(k),
+                       _key_scopes(k)]
                 if show_provenance:
                     row.append(_key_provenance(k) if 'provenance' in k else '')
                 t.add_row(row)
@@ -168,26 +191,33 @@ def namespace_show(ctx, namespace=None):
             format_string = '    %s'
             print('Key Names:')
             for key in ns['keys']:
-                print(format_string % (key))
+                print(format_string % _field(key))
             print()
 
         if 'metadata' in ns and ns['metadata']:
             print('Metadata:')
-            format_string = '    %-' + str(longest_str(ns['metadata'])) + 's: %s'
-            for key in ns['metadata']:
-                print(format_string % (key, ns['metadata'][key]))
+            # Measured after escaping, so a stripped character cannot
+            # shift the column the rest of the block is aligned to.
+            # Metadata is the most attacker influenceable field here: it
+            # is free-form text written by whoever can set it on the
+            # namespace, rather than a name the cluster generated.
+            metadata = [(_field(key), _field(ns['metadata'][key]))
+                        for key in ns['metadata']]
+            format_string = '    %-' + str(longest_str([k for k, _ in metadata])) + 's: %s'
+            for key, value in metadata:
+                print(format_string % (key, value))
             print()
 
         if 'trust' in ns and ns['trust']:
             print('Full trust:')
             format_string = '    %s'
             for key in ns['trust']['full']:
-                print(format_string % key)
+                print(format_string % _field(key))
 
     else:
         format_string = '%s:%s'
         for key in ['name', 'state']:
-            print(format_string % (key, ns[key]))
+            print(format_string % (key, _field(ns[key])))
         print()
 
         print('keynames:')
@@ -206,24 +236,25 @@ def namespace_show(ctx, namespace=None):
             print('keyname,name,expiry,scopes')
             for k in key_details:
                 expiry = '' if not k['expiry'] else repr(k['expiry'])
-                print(','.join(['keyname', k['key_name'], expiry,
-                                _key_scopes(k)]))
+                print(','.join(['keyname', _field(k['key_name']),
+                                expiry, _key_scopes(k)]))
             if key_details:
                 print()
         elif ns['keys']:
             for key in ns['keys']:
-                print('keyname,%s' % (key))
+                print('keyname,%s' % _field(key))
             print()
 
         if 'metadata' in ns and ns['metadata']:
             print('metadata,key,value')
             for key in ns['metadata']:
-                print('metadata,{},{}'.format(key, ns['metadata'][key]))
+                print('metadata,%s,%s'
+                      % (_field(key), _field(ns['metadata'][key])))
             print()
 
         if 'trust' in ns and ns['trust']:
             for key in ns['trust']['full']:
-                print('fulltrust,%s' % key)
+                print('fulltrust,%s' % _field(key))
 
 
 @namespace.command(name='clean',
@@ -285,13 +316,20 @@ def namespace_get_metadata(ctx, namespace=None):
     metadata = ctx.obj['CLIENT'].get_namespace_metadata(namespace)
 
     if ctx.obj['OUTPUT'] == 'json':
-        return metadata
+        # Printed, not returned. Click discards a command's return value
+        # in standalone mode and main.py installs no result callback, so
+        # returning it emitted nothing at all -- in the one verb the
+        # escaping documentation sends a reader to, because metadata is
+        # free-form text which may hold a comma the comma separated
+        # modes cannot quote.
+        print(json.dumps(metadata, indent=4, sort_keys=True))
+        return
 
     format_string = '%-12s: %s'
     if ctx.obj['OUTPUT'] == 'simple':
         format_string = '%s:%s'
     for key in metadata:
-        print(format_string % (key, metadata[key]))
+        print(format_string % (_field(key), _field(metadata[key])))
 
 
 @namespace.command(name='set-metadata', help='Set a metadata item')
@@ -362,8 +400,9 @@ def _show_events(ctx, fetch):
         x.field_names = ['timestamp', 'node', 'duration', 'message', 'extra']
         for e in events:
             e['timestamp'] = datetime.datetime.fromtimestamp(e['timestamp'])
-            x.add_row([e['timestamp'], e['fqdn'], e['duration'], e['message'],
-                       e.get('extra', '')])
+            x.add_row([e['timestamp'], _field(e['fqdn']),
+                       _field(e['duration']), _field(e['message']),
+                       _field(e.get('extra', ''))])
         print(x)
 
     elif ctx.obj['OUTPUT'] == 'simple':
@@ -371,8 +410,9 @@ def _show_events(ctx, fetch):
         for e in events:
             e['timestamp'] = datetime.datetime.fromtimestamp(e['timestamp'])
             print('%s,%s,%s,%s,%s'
-                  % (e['timestamp'], e['fqdn'], e['duration'], e['message'],
-                     e.get('extra', '')))
+                  % (e['timestamp'], _field(e['fqdn']),
+                     _field(e['duration']), _field(e['message']),
+                     _field(e.get('extra', ''))))
 
     elif ctx.obj['OUTPUT'] == 'json':
         print(json.dumps(events, indent=4, sort_keys=True))
@@ -487,13 +527,13 @@ def claim_list(ctx, namespace=None, all_namespaces=False, coverage=None):
         x = PrettyTable()
         x.field_names = columns
         for row in rows:
-            x.add_row(row)
+            x.add_row([_field(f) for f in row])
         print(x)
 
     elif ctx.obj['OUTPUT'] == 'simple':
         print(','.join(columns))
         for row in rows:
-            print(','.join(str(f) for f in row))
+            print(','.join(_field(f) for f in row))
 
     elif ctx.obj['OUTPUT'] == 'json':
         print(json.dumps(claims, indent=4, sort_keys=True))
@@ -524,10 +564,11 @@ def claim_show(ctx, namespace=None, claim_uuid=None):
     for key in ['uuid', 'namespace', 'state', 'coverage_state',
                 'limit_cpus', 'used_cpus', 'limit_memory_mb',
                 'used_memory_mb', 'limit_disk_gb', 'used_disk_gb']:
-        print(format_string % (key, c[key]))
+        print(format_string % (key, _field(c[key])))
         if key.startswith('used_'):
             peak_key = 'peak_' + key
-            print(format_string % (peak_key, util.render_optional(c, peak_key)))
+            print(format_string
+                  % (peak_key, _field(util.render_optional(c, peak_key))))
     print(format_string % ('expires_at', _claim_expiry(c)))
 
 
@@ -563,7 +604,7 @@ def claim_create(ctx, namespace=None, cpus=None, memory_mb=None,
     if ctx.obj['OUTPUT'] == 'json':
         print(json.dumps(c, indent=4, sort_keys=True))
     else:
-        print(c['uuid'])
+        print(_field(c['uuid']))
 
 
 @claim.command(name='update',

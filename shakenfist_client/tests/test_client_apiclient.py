@@ -524,9 +524,16 @@ class ApiClientTestCase(testtools.TestCase):
                                   base_url='http://localhost:13000')
         client.add_namespace_key('testspace', 'testkeyname', 'secretkey')
 
+        # body_is_sensitive, because both bodies are the key's secret
+        # rather than a description of it: the request carries what the
+        # operator typed and the response carries it back when the
+        # cluster generated it. Without it the debug log prints the body
+        # whole, and `sf-client --verbose namespace add-key` is output
+        # somebody pastes into an issue.
         self.mock_request.assert_called_with(
             'POST', '/auth/namespaces/testspace/keys',
-            data={'key_name': 'testkeyname', 'key': 'secretkey'})
+            data={'key_name': 'testkeyname', 'key': 'secretkey'},
+            body_is_sensitive=True)
 
     def test_update_namespace_key(self):
         client = apiclient.Client(suppress_configuration_lookup=True,
@@ -535,7 +542,7 @@ class ApiClientTestCase(testtools.TestCase):
 
         self.mock_request.assert_called_with(
             'PUT', '/auth/namespaces/testspace/keys/testkeyname',
-            data={'key': 'secretkey'})
+            data={'key': 'secretkey'}, body_is_sensitive=True)
 
     def test_delete_namespace_key(self):
         client = apiclient.Client(suppress_configuration_lookup=True,
@@ -1644,6 +1651,127 @@ class ApiClientConfigurationLookupTestCase(testtools.TestCase):
     def test_unconfigured(self):
         self.assertRaises(apiclient.UnconfiguredException, apiclient.Client)
 
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_an_unselected_cache_is_told_how_to_be_selected(self):
+        """The dead end a multi-credential login leaves behind.
+
+        store_credential_set() selects nothing when an identity
+        satisfies more than one mapping rule, and with no API URL the
+        cache is asked only for its selection -- so every later command
+        found nothing and said "you have not specified the server",
+        which is true and useless, because the person did log in. The
+        remedy was named at login and by nothing afterwards.
+        """
+        self.cache([self.credential(namespace='one'),
+                    self.credential(namespace='two')], current=None)
+
+        e = self.assertRaises(apiclient.UnconfiguredException, apiclient.Client)
+        self.assertIn('cached 2 credentials', str(e))
+        self.assertIn('sf-client credential select', str(e))
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_one_unselected_credential_is_not_called_ambiguous(self):
+        """The single credential case, which is reached by expiry.
+
+        read_credentials() drops an expired credential and drops the
+        selection naming it with it, so a login which cached two and had
+        the selected one expire arrives here with exactly one live
+        credential and no selection. Nothing is ambiguous then, so the
+        message must not say the client cannot tell which was meant, and
+        must not say "1 credentials"; and it sends the person to select
+        rather than to a listing holding one row.
+        """
+        self.cache([self.credential(namespace='one')], current=None)
+
+        e = self.assertRaises(apiclient.UnconfiguredException, apiclient.Client)
+        self.assertIn('cached one credential and it is not selected', str(e))
+        self.assertIn('sf-client credential select', str(e))
+        self.assertNotIn('1 credentials', str(e))
+        self.assertNotIn('credential list', str(e))
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_the_advice_names_no_credential_of_the_cache(self):
+        """The advice is an exception message, and carries no cluster text.
+
+        A namespace and a key name in the cache came from the cluster's
+        mapping rules, and whoever catches this renders it to a
+        terminal. util imports apiclient, so printable() cannot be
+        reached from there to escape them -- which is why the messages
+        are built from the count alone. A namespace which reached the
+        string would be the one unescaped cluster-supplied field left in
+        the client's terminal output.
+        """
+        # Distinctive rather than realistic, so that the absence being
+        # asserted cannot be a substring of the advice's own prose --
+        # "namespace" contains "space".
+        hostile = 'mapped-rule-7f3\x1b[2Jcleared'
+        for held in ([self.credential(namespace=hostile)],
+                     [self.credential(namespace=hostile),
+                      self.credential(namespace='two')]):
+            self.cache(held, current=None)
+            advice = apiclient._unconfigured_advice(False)
+            self.assertNotIn(hostile, advice)
+            self.assertNotIn('mapped-rule-7f3', advice)
+            self.assertNotIn('\x1b', advice)
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_an_unreadable_cache_leaves_the_advice_generic(self):
+        # Not reachable through the constructor -- an unreadable cache
+        # raises during the configuration lookup, before base_url is
+        # found to be empty -- so the guard is exercised by calling the
+        # advice directly. It matters because the function is also
+        # called directly and because the file can change between the
+        # constructor's read and this one.
+        with mock.patch('shakenfist_client.credentials.read_credentials',
+                        side_effect=credentials.CredentialCacheException('nope')):
+            self.assertEqual(
+                'You have not specified the server to communicate with',
+                apiclient._unconfigured_advice(False))
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_the_advice_stays_generic_when_nothing_was_cached(self):
+        # Nobody has logged in, so naming the credential verbs would
+        # send them somewhere with nothing in it. Byte for byte the
+        # message this raised before the advice existed: an embedder may
+        # be matching on it, and the cache is the only thing that earns
+        # a longer one.
+        e = self.assertRaises(apiclient.UnconfiguredException, apiclient.Client)
+        self.assertEqual(
+            'You have not specified the server to communicate with', str(e))
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_the_advice_stays_generic_when_a_credential_is_selected(self):
+        # A selection exists, so arriving here means something else is
+        # wrong and the cache is not the thing to go and look at. Not
+        # reachable through the constructor, which would have used the
+        # selection, so the advice is asked directly.
+        self.cache([self.credential()])
+        self.assertNotIn(
+            'credential select', apiclient._unconfigured_advice(False))
+
+    @mock.patch.dict('os.environ', {}, clear=True)
+    def test_suppression_reaches_the_advice_as_well_as_the_sources(self):
+        """The flag documented as skipping all five sources skips this too.
+
+        The advice is composed from the credential cache, so a caller
+        which opted out of every configuration source would otherwise
+        have that file opened on an error path by the one piece of the
+        constructor which did not ask whether it was allowed to -- and
+        be sent to "credential select", when a selection would not have
+        been consulted and so could not fix anything.
+        """
+        self.cache([self.credential(namespace='one'),
+                    self.credential(namespace='two')], current=None)
+
+        with mock.patch('shakenfist_client.credentials.read_credentials') as read:
+            e = self.assertRaises(
+                apiclient.UnconfiguredException, apiclient.Client,
+                suppress_configuration_lookup=True)
+            read.assert_not_called()
+
+        self.assertEqual(
+            'You have not specified the server to communicate with', str(e))
+
     # -- the credential cache's place in the order -------------------------
 
     @mock.patch.dict('os.environ', {}, clear=True)
@@ -2278,6 +2406,77 @@ class RequestDeadlineTestCase(testtools.TestCase):
 
         self.assertEqual('success', r)
         self.assertEqual(2, self.mock_actual.call_count)
+
+
+class SensitiveBodyForwardingTestCase(testtools.TestCase):
+    """body_is_sensitive survives the wrapper every route goes through.
+
+    _actual_request_url() is what honours the flag, and _request_url()
+    is the retrying wrapper in front of it -- so the flag is only worth
+    anything if it is forwarded by both call sites in there. The second
+    one, on the re-authentication retry, is the easy one to miss: drop
+    it and every other test in this suite still passes while
+    `namespace add-key` logs the key in the clear on any request which
+    got a 401 first.
+    """
+
+    def setUp(self):
+        super().setUp()
+
+        self.actual = mock.patch(
+            'shakenfist_client.apiclient.Client._actual_request_url')
+        self.mock_actual = self.actual.start()
+        self.addCleanup(self.actual.stop)
+
+        self.capabilities = mock.patch(
+            'shakenfist_client.apiclient.Client._collect_capabilities')
+        self.capabilities.start()
+        self.addCleanup(self.capabilities.stop)
+
+        self.authenticate = mock.patch(
+            'shakenfist_client.apiclient.Client._authenticate',
+            return_value='Bearer notreallyatoken')
+        self.authenticate.start()
+        self.addCleanup(self.authenticate.stop)
+
+    def _client(self):
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.cached_auth = 'Bearer notreallyatoken'
+        return client
+
+    def test_both_attempts_carry_the_flag(self):
+        self.mock_actual.side_effect = [
+            apiclient.UnauthenticatedException(
+                'API unauthenticated', 'POST', '/auth/namespaces/x/keys',
+                401, 'nope'),
+            'success']
+
+        client = self._client()
+        r = client._request_url('POST', '/auth/namespaces/x/keys',
+                                data={'key': 'secretkey'},
+                                body_is_sensitive=True)
+
+        self.assertEqual('success', r)
+        self.assertEqual(2, self.mock_actual.call_count)
+        for call in self.mock_actual.call_args_list:
+            self.assertTrue(call.kwargs.get('body_is_sensitive'),
+                            self.mock_actual.call_args_list)
+
+    def test_an_ordinary_route_forwards_the_default(self):
+        # The negative control: the flag is forwarded rather than
+        # defaulted on, so the test above can fail.
+        self.mock_actual.side_effect = [
+            apiclient.UnauthenticatedException(
+                'API unauthenticated', 'GET', '/instances', 401, 'nope'),
+            'success']
+
+        client = self._client()
+        client._request_url('GET', '/instances')
+
+        for call in self.mock_actual.call_args_list:
+            self.assertFalse(call.kwargs.get('body_is_sensitive'),
+                             self.mock_actual.call_args_list)
 
 
 TRANSIENT_BODY = json.dumps(

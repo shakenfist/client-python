@@ -193,6 +193,366 @@ class NamespaceClaimCommandTestCase(testtools.TestCase):
                          result.output.strip())
 
 
+class NamespaceKeyRenderingTestCase(testtools.TestCase):
+    """What a cluster sends is not printed to a terminal unexamined.
+
+    Every field this command group renders comes from the cluster: a
+    namespace's name and state, its metadata keys and values, its full
+    trust list, a key's name, scopes and provenance, an event's node,
+    message and extra, and a claim's identifiers and states. Provenance
+    carries sub, jti and claims from an identity token, so the furthest
+    upstream of it is a semi-trusted identity provider; metadata is
+    free-form text written by whoever can set it on the namespace, which
+    makes it the most attacker-influenceable of them. All of them go
+    through namespace._field(), in every verb and all three output modes
+    -- there is no field here which is prose, so the module has one rule
+    rather than a boundary to remember.
+
+    The boundary which does exist is the module: the other nine command
+    groups render cluster-supplied fields raw, which is #471 rather than
+    something grown onto this change. auth.py is done, by the same
+    rule.
+
+    Two halves to the threat, and the escaping only covers one. An
+    escape sequence paints over the rest of the output; a newline forges
+    a record the cluster never sent, which is why _field() drops the
+    layout characters util.printable() keeps by default. The JSON mode
+    needs neither: json.dumps() escapes a control character rather than
+    emitting it.
+
+    Not covered, and deliberately: a comma in a field still shifts the
+    columns of the comma separated modes, which have never been quoted
+    CSV. That is a property of the format rather than of the value, so
+    it is #472 and not this: read --output json where a field might
+    contain a comma.
+    """
+
+    HOSTILE = 'key\x1b[2Jcleared'
+    # What survives: the escape character goes and the rest of the
+    # sequence stays as the inert text it now is. printable() drops the
+    # characters a sequence is built from rather than matching sequences,
+    # so there is nothing for a novel one to be spelled around.
+    DISARMED = 'key[2Jcleared'
+
+    def _show(self, keys, output='pretty', name='testspace',
+              metadata=None, trust=None):
+        client = mock.MagicMock()
+        client.get_namespace.return_value = {
+            'name': name, 'state': 'created',
+            'keys': [k['key_name'] for k in keys],
+            'metadata': metadata or {}, 'trust': trust or {},
+        }
+        client.get_namespace_keys.return_value = keys
+
+        runner = CliRunner()
+        result = runner.invoke(
+            namespace_cmd.namespace, ['show', 'testspace'],
+            obj={'CLIENT': client, 'OUTPUT': output},
+            catch_exceptions=False)
+        self.assertEqual(0, result.exit_code, result.output)
+        return result.output
+
+    def _list(self, namespaces, output='pretty'):
+        client = mock.MagicMock()
+        client.get_namespaces.return_value = namespaces
+
+        runner = CliRunner()
+        result = runner.invoke(
+            namespace_cmd.namespace, ['list'],
+            obj={'CLIENT': client, 'OUTPUT': output},
+            catch_exceptions=False)
+        self.assertEqual(0, result.exit_code, result.output)
+        return result.output
+
+    def _key(self, **overrides):
+        key = {'key_name': 'ordinary', 'expiry': None, 'scopes': []}
+        key.update(overrides)
+        return key
+
+    def test_an_escape_in_a_key_name_does_not_reach_the_terminal(self):
+        for output in ('pretty', 'simple'):
+            printed = self._show([self._key(key_name=self.HOSTILE)],
+                                 output=output)
+            self.assertNotIn('\x1b', printed, output)
+            self.assertIn(self.DISARMED, printed, output)
+
+    def test_an_escape_in_a_scope_does_not_reach_the_terminal(self):
+        printed = self._show(
+            [self._key(scopes=['blob.read', 'x\x1b[2Jy'])])
+        self.assertNotIn('\x1b', printed)
+
+    def test_an_escape_in_provenance_does_not_reach_the_terminal(self):
+        # The string branch, which returns what the server sent. The
+        # dict branch is safe because json.dumps renders a control
+        # character as printable characters.
+        printed = self._show(
+            [self._key(provenance='source: \x1b[2Jlogin')])
+        self.assertNotIn('\x1b', printed)
+
+    def test_a_newline_in_a_key_name_does_not_forge_a_record(self):
+        # The comma separated mode prints one record per line, so a
+        # newline which survived would print as a second row -- and a
+        # script reading it could not tell it from one the cluster
+        # actually sent. printable() keeps newlines for the login prose
+        # it was written for; _field() is the spelling a record uses.
+        printed = self._show(
+            [self._key(key_name='evil\nkeyname')], output='simple')
+
+        rows = [line for line in printed.splitlines()
+                if line.startswith('keyname,')]
+        self.assertEqual(['keyname,name,expiry,scopes',
+                          'keyname,evil keyname,,'], rows, printed)
+
+    def test_a_newline_in_metadata_does_not_forge_a_record(self):
+        # Metadata is free-form text written by whoever can set it on
+        # the namespace, which makes it the most attacker-influenceable
+        # field rendered here -- and an administrator reading a tenant's
+        # namespace is exactly the person being shown it.
+        printed = self._show([], output='simple',
+                             metadata={'note': 'first\nmetadata,forged,row'})
+
+        rows = [line for line in printed.splitlines()
+                if line.startswith('metadata,')]
+        self.assertEqual(['metadata,key,value',
+                          'metadata,note,first metadata,forged,row'], rows)
+
+    def test_an_escape_in_metadata_does_not_reach_the_terminal(self):
+        for output in ('pretty', 'simple'):
+            printed = self._show([], output=output,
+                                 metadata={self.HOSTILE: self.HOSTILE})
+            self.assertNotIn('\x1b', printed, output)
+            self.assertIn(self.DISARMED, printed, output)
+
+    def test_an_escape_in_the_namespace_record_does_not_reach_the_terminal(self):
+        # name, state and the full trust list are cluster supplied in
+        # exactly the way a key name is.
+        for output in ('pretty', 'simple'):
+            printed = self._show([], output=output, name=self.HOSTILE,
+                                 trust={'full': [self.HOSTILE]})
+            self.assertNotIn('\x1b', printed, output)
+            self.assertIn(self.DISARMED, printed, output)
+
+    def test_the_namespace_listing_is_escaped_too(self):
+        # The same fields, in the other verb. A listing is what an
+        # administrator runs first, so it is the first opportunity a
+        # hostile namespace name gets.
+        for output in ('pretty', 'simple'):
+            printed = self._list(
+                [{'name': self.HOSTILE, 'state': 'created',
+                  'trust': {'full': [self.HOSTILE]}}], output=output)
+            self.assertNotIn('\x1b', printed, output)
+            self.assertIn(self.DISARMED, printed, output)
+
+    def test_a_newline_in_a_listed_namespace_does_not_forge_a_record(self):
+        printed = self._list(
+            [{'name': 'evil\nname', 'state': 'created',
+              'trust': {'full': []}}], output='simple')
+
+        self.assertEqual(['name,state', 'evil name,created'],
+                         printed.strip().splitlines(), printed)
+
+    def _invoke(self, args, output='pretty', **returns):
+        client = mock.MagicMock()
+        for name, value in returns.items():
+            getattr(client, name).return_value = value
+
+        runner = CliRunner()
+        result = runner.invoke(
+            namespace_cmd.namespace, args,
+            obj={'CLIENT': client, 'OUTPUT': output},
+            catch_exceptions=False)
+        self.assertEqual(0, result.exit_code, result.output)
+        return result.output
+
+    def test_the_metadata_verb_is_escaped_like_the_namespace_record(self):
+        # The same field, rendered by a second verb. Escaping it in
+        # "namespace show" and not here would be the rule holding in one
+        # place and not the other, which is how the next reader learns
+        # the wrong one.
+        for output in ('pretty', 'simple'):
+            printed = self._invoke(
+                ['get-metadata', 'testspace'], output=output,
+                get_namespace_metadata={self.HOSTILE: self.HOSTILE})
+            self.assertNotIn('\x1b', printed, output)
+            self.assertIn(self.DISARMED, printed, output)
+
+    def test_an_event_is_escaped(self):
+        # An event's message and extra are written by a cluster daemon
+        # and its node by whatever the node calls itself, so all three
+        # are as cluster supplied as a key name is.
+        for output in ('pretty', 'simple'):
+            printed = self._invoke(
+                ['events', 'testspace'], output=output,
+                get_namespace_events=[
+                    {'timestamp': 1755300000.0, 'fqdn': self.HOSTILE,
+                     'duration': 1, 'message': self.HOSTILE,
+                     'extra': self.HOSTILE}])
+            self.assertNotIn('\x1b', printed, output)
+            self.assertIn(self.DISARMED, printed, output)
+
+    def test_a_claim_listing_is_escaped(self):
+        for output in ('pretty', 'simple'):
+            claim = dict(CLAIM, uuid=self.HOSTILE, state=self.HOSTILE)
+            printed = self._invoke(
+                ['claim', 'list', 'testspace'], output=output,
+                get_namespace_claims=[claim])
+            self.assertNotIn('\x1b', printed, output)
+            self.assertIn(self.DISARMED, printed, output)
+
+    def test_a_claim_record_is_escaped(self):
+        for output in ('pretty', 'simple'):
+            printed = self._invoke(
+                ['claim', 'show', 'testspace', 'a-claim'], output=output,
+                get_namespace_claim=dict(CLAIM, state=self.HOSTILE))
+            self.assertNotIn('\x1b', printed, output)
+            self.assertIn(self.DISARMED, printed, output)
+
+    def test_a_created_claim_prints_an_escaped_uuid(self):
+        # The one field this verb prints outside the JSON mode, and the
+        # only one in the module which was reaching the terminal raw.
+        # Scripts read it with $(...), which makes it the worst place for
+        # a value to forge a line of its own.
+        printed = self._invoke(
+            ['claim', 'create', 'testspace', '--cpus', '4',
+             '--memory-mb', '1024', '--disk-gb', '10',
+             '--expires-in', '3600'], output='simple',
+            create_namespace_claim=dict(CLAIM, uuid=self.HOSTILE))
+        self.assertNotIn('\x1b', printed)
+        self.assertIn(self.DISARMED, printed)
+
+    def test_an_event_duration_is_escaped_like_the_fields_beside_it(self):
+        """A number on the wire is still a cluster-supplied field.
+
+        The schema sends a float, so this renders identically for every
+        event a cluster actually sends. It is here because the rule this
+        class states is that every field goes through _field(), and a
+        field whose escaping rests on the sender choosing to send a
+        number is not covered by it -- the node, message and extra
+        beside it in the same row are no more structured than this.
+        """
+        for output in ('pretty', 'simple'):
+            printed = self._invoke(
+                ['events', 'testspace'], output=output,
+                get_namespace_events=[
+                    {'timestamp': 1755300000.0, 'fqdn': 'node1',
+                     'duration': self.HOSTILE, 'message': 'started',
+                     'extra': ''}])
+            self.assertNotIn('\x1b', printed, output)
+            self.assertIn(self.DISARMED, printed, output)
+
+    def test_the_provenance_object_is_neutralised_by_json_dumps(self):
+        """Why the dict branch of _key_provenance() needs no _field().
+
+        json.dumps() with ensure_ascii at its default escapes every
+        character outside 0x20-0x7e, which is the whole of C0, DEL and
+        C1 -- so the branch which renders a provenance object has an
+        encoder in front of it doing the same job. Pinned here because
+        the alternative is a reader re-deriving it from the stdlib, and
+        DEL in particular looks like an exception to the rule when read
+        as ">= 0x20".
+        """
+        hostile = {'sub': 'user\x1b[2Jcleared', 'jti': 'id\x7fdel',
+                   'nested': ['a\x9fb', 'c\x00d']}
+        printed = self._invoke(
+            ['show', 'testspace'], output='pretty',
+            get_namespace={'name': 'testspace', 'state': 'created',
+                           'keys': ['ordinary'], 'metadata': {}, 'trust': {}},
+            get_namespace_keys=[self._key(provenance=hostile)])
+        for char in ('\x1b', '\x7f', '\x9f', '\x00'):
+            self.assertNotIn(char, printed, repr(char))
+        self.assertIn('u001b', printed)
+        self.assertIn('u007f', printed)
+
+    def test_the_provenance_string_fallback_is_escaped(self):
+        # The branch the schema does not exercise, where there is no
+        # encoder in front of the value at all.
+        printed = self._invoke(
+            ['show', 'testspace'], output='pretty',
+            get_namespace={'name': 'testspace', 'state': 'created',
+                           'keys': ['ordinary'], 'metadata': {}, 'trust': {}},
+            get_namespace_keys=[self._key(provenance=self.HOSTILE)])
+        self.assertNotIn('\x1b', printed)
+        self.assertIn(self.DISARMED, printed)
+
+    def test_the_metadata_verb_emits_parseable_json(self):
+        """The mode the escaping documentation sends a reader to.
+
+        The comma separated modes are not quoted CSV, so a field holding
+        a comma shifts every column after it (#472), and the documented
+        answer is --output json. This verb returned the metadata instead
+        of printing it, and click discards a command's return value in
+        standalone mode -- so for the one field most likely to hold a
+        comma, the documented answer emitted nothing at all.
+
+        Asserted by parsing rather than by matching text: what the
+        documentation promises is a document something else can read,
+        and the escaping deliberately does not apply here because
+        json.dumps() does that job.
+        """
+        hostile = {'note': 'a,b\nc\td', self.HOSTILE: self.HOSTILE}
+        printed = self._invoke(
+            ['get-metadata', 'testspace'], output='json',
+            get_namespace_metadata=hostile)
+
+        self.assertEqual(hostile, json.loads(printed))
+        self.assertNotIn('\x1b[2J', json.loads(printed)['note'])
+
+    def test_the_metadata_column_is_measured_after_escaping(self):
+        """A stripped character must not shift the column beside it.
+
+        The pretty block aligns the values on the longest escaped key.
+        Measuring the keys before escaping would leave the widths one
+        column too wide per character removed -- which no assertion
+        about escaping would catch, because the escaping itself would
+        still be correct.
+        """
+        printed = self._show([], output='pretty',
+                             metadata={self.HOSTILE: 'v', 'kb': 'w'})
+
+        # The hostile key escapes one character shorter than it arrived,
+        # so measuring before escaping pads every row one column too
+        # wide. Both rows align, and on the escaped width: four spaces
+        # of indent plus len(DISARMED).
+        rows = [line for line in printed.splitlines()
+                if line.startswith('    ') and ': ' in line]
+        self.assertEqual(2, len(rows), printed)
+        self.assertEqual({4 + len(self.DISARMED)},
+                         {row.index(': ') for row in rows}, printed)
+
+    def test_a_bidi_override_in_a_rendered_field_does_not_reach_the_terminal(self):
+        # Trojan Source in the field a tenant controls. Covered at the
+        # helper too, but a renderer which stopped calling the helper
+        # would pass that test and fail this one.
+        for output in ('pretty', 'simple'):
+            printed = self._show(
+                [self._key(key_name='admin\u202eresu')], output=output,
+                metadata={'note': 'a\u2028b'})
+            self.assertNotIn('\u202e', printed, output)
+            self.assertNotIn('\u2028', printed, output)
+            self.assertIn('adminresu', printed, output)
+
+    def test_the_names_only_fallback_is_escaped_too(self):
+        # An older cluster cannot answer the metadata call, so the bare
+        # name list is what gets printed -- and it is cluster supplied
+        # in exactly the same way.
+        client = mock.MagicMock()
+        client.get_namespace.return_value = {
+            'name': 'testspace', 'state': 'created',
+            'keys': [self.HOSTILE], 'metadata': {}, 'trust': {},
+        }
+        client.get_namespace_keys.side_effect = apiclient.IncapableException()
+
+        for output in ('pretty', 'simple'):
+            runner = CliRunner()
+            result = runner.invoke(
+                namespace_cmd.namespace, ['show', 'testspace'],
+                obj={'CLIENT': client, 'OUTPUT': output},
+                catch_exceptions=False)
+            self.assertEqual(0, result.exit_code, result.output)
+            self.assertNotIn('\x1b', result.output, output)
+            self.assertIn(self.DISARMED, result.output, output)
+
+
 class ClaimCompletionTestCase(testtools.TestCase):
     """Tests for claim uuid shell completion.
 

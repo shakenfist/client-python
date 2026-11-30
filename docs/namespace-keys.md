@@ -70,3 +70,19 @@ one deliberate difference between them.
 - **json** adds a `key_details` field alongside the existing `keys`. The
   field is omitted entirely against a cluster without the capability,
   rather than appearing as a misleading empty list.
+
+Both human-readable modes render each field through an escaping step
+before printing it, because every one of them is supplied by the
+cluster rather than by you. A character a terminal acts on is dropped,
+and a newline or a tab inside a value -- which only free-form namespace
+metadata is likely to hold -- is **rendered as a single space**, so
+that a value cannot print as a row the cluster never sent. Unicode
+bidirectional overrides and the `U+2028`/`U+2029` line separators are
+dropped as well, for the same two reasons: the first can make a name
+read as a different name, and the second is a line break several pagers
+act on. A value holding genuine right-to-left text therefore renders in
+its stored order rather than its display order in these two modes. The `json`
+mode is unescaped and unchanged: `json.dumps()` writes a control
+character as an escape sequence already, which also makes `--output
+json` the mode to read where a field may contain a comma, since the
+comma separated modes are not quoted CSV.

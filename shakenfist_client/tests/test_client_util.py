@@ -69,3 +69,132 @@ class SanitizeTerminalBytesTestCase(testtools.TestCase):
         payload = chunk * 10000
         self.assertGreater(len(payload), 1_000_000)
         self.assertEqual(b'a' * 10000, util.sanitize_terminal_bytes(payload))
+
+
+class PrintableTestCase(testtools.TestCase):
+    """What reaches the terminal, when something else wrote part of it.
+
+    Much of what this client renders came from somewhere other than the
+    person reading it: a verification URI and an error description from
+    a semi-trusted identity provider, and a namespace's fields and a
+    key's name, scopes and provenance from a cluster. An escape sequence
+    in any of them would let the sender paint over the rest of the
+    output.
+
+    The neighbour above is the bytes equivalent for a VM's console, with
+    the harder job of removing a whole sequence rather than disarming
+    one. These tests are here rather than in the auth command group's
+    because this is where the function lives.
+    """
+
+    def test_control_characters_do_not_reach_the_terminal(self):
+        self.assertEqual(
+            '[31mnot really red',
+            util.printable('\x1b[31mnot really red'))
+
+    def test_a_carriage_return_cannot_overwrite_the_line(self):
+        self.assertEqual('realHarmless', util.printable('real\rHarmless'))
+
+    def test_the_c1_range_and_delete_go_too(self):
+        self.assertEqual('ab', util.printable('a\x9b\x7fb'))
+
+    def test_layout_survives(self):
+        # A login's messages are laid out with these, so stripping them
+        # would make its instructions run together.
+        self.assertEqual('one\ntwo\tthree',
+                         util.printable('one\ntwo\tthree'))
+
+    def test_ordinary_text_is_untouched(self):
+        self.assertEqual(
+            'To log in, open https://idp.example.com/activate',
+            util.printable('To log in, open https://idp.example.com/activate'))
+
+    def test_single_line_turns_the_layout_into_spaces(self):
+        # A caller printing one record per line has no layout to keep: a
+        # surviving newline there is a second record rather than a line
+        # break, and a value which forges one is a wrong answer the
+        # reader cannot tell from a right one.
+        self.assertEqual('one two three',
+                         util.printable('one\ntwo\tthree', single_line=True))
+
+    def test_single_line_still_escapes(self):
+        self.assertEqual('[2Jcleared',
+                         util.printable('\x1b[2Jcleared', single_line=True))
+
+    def test_single_line_leaves_ordinary_text_alone(self):
+        self.assertEqual('blob.read blob.write',
+                         util.printable('blob.read blob.write',
+                                        single_line=True))
+
+    def test_the_bidi_overrides_and_isolates_go(self):
+        """Trojan Source, CVE-2021-42574, in a rendered field.
+
+        These reorder what a terminal displays without changing what was
+        sent, so a name can be made to read as a different one, and an
+        override left unterminated carries past the end of the field.
+        They are outside C0, DEL and C1, so the ordinal test does not
+        see them and they need naming.
+        """
+        for control in ('\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
+                        '\u2066', '\u2067', '\u2068', '\u2069'):
+            for single_line in (False, True):
+                self.assertEqual(
+                    'ab',
+                    util.printable('a%sb' % control, single_line=single_line),
+                    '%r single_line=%s' % (control, single_line))
+
+    def test_the_unicode_line_separators_go(self):
+        # The record forging single_line() exists to stop, spelled in a
+        # character the newline test does not see: several pagers and
+        # editors break a line on these. Dropped in both modes, because
+        # nothing in this client lays anything out with them.
+        for control in ('\u2028', '\u2029'):
+            for single_line in (False, True):
+                self.assertEqual(
+                    'ab',
+                    util.printable('a%sb' % control, single_line=single_line),
+                    '%r single_line=%s' % (control, single_line))
+
+    def test_ordinary_non_ascii_text_survives(self):
+        # The rule names the characters a terminal acts on, not
+        # everything above ASCII: a namespace or a metadata value in
+        # another script is not a threat and must not be mangled.
+        for text in ('namespace-\u00e9t\u00e9', '\u05e9\u05dc\u05d5\u05dd',
+                     '\u30c6\u30b9\u30c8', 'co\u00fbt: 10\u20ac'):
+            for single_line in (False, True):
+                self.assertEqual(
+                    text, util.printable(text, single_line=single_line), text)
+
+
+class FieldTestCase(testtools.TestCase):
+    """util.field() is the one spelling every rendered field uses.
+
+    It exists as a function rather than as a line each command group
+    writes for itself: printable() moved to this module because two
+    copies of an escaping rule is how one of them stops matching, and a
+    per-module wrapper is that bug one level up. The command groups bind
+    the name rather than redefining it, which is what these tests pin.
+    """
+
+    def test_a_field_is_printable_in_single_line_mode(self):
+        for value in ('one\ntwo\tthree', '\x1b[2Jcleared', 'a\u2028b',
+                      'a\u202eb', 'ordinary', 'blob.read blob.write'):
+            self.assertEqual(util.printable(value, single_line=True),
+                             util.field(value), value)
+
+    def test_a_field_renders_a_number(self):
+        # An event's duration and a claim's limits arrive as numbers,
+        # and a renderer passes them through the same call as a name.
+        self.assertEqual('1.5', util.field(1.5))
+        self.assertEqual('', util.field(''))
+
+    def test_both_command_groups_use_the_shared_function(self):
+        # Not a copy each, which is what this round removed: a copy is
+        # free to stop matching the other, and #471 would make nine
+        # more of them.
+        from shakenfist_client.commandline import auth
+        from shakenfist_client.commandline import namespace
+
+        self.assertIs(util.field, namespace._field)
+        self.assertIs(util.field, auth._field)
+        self.assertIs(util.printable, auth._printable)

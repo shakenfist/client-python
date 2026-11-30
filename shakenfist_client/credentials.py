@@ -82,8 +82,16 @@ CACHE_FORMAT_VERSION = 1
 # create-then-chmod leaves a window in which the file is readable by
 # everyone, and closing that window is the entire point of the mode.
 #
-# A mode argument is masked by the process umask, which can only clear
-# bits and never set them, so neither of these can come out more
+# The directory's mode is passed to os.mkdir() and the file's to
+# os.fchmod() on the descriptor mkstemp() returns, so each of these
+# decides the mode rather than describing one something else chose. The
+# fchmod runs inside the fdopen() that wraps that descriptor, so a
+# refusal of it cannot leak one, and still before the first write. It is
+# POSIX only; _write_atomically() says what a platform without it gets
+# instead.
+#
+# A mode argument to mkdir is masked by the process umask, which can
+# only clear bits and never set them, so it cannot come out more
 # permissive than it reads here -- a hostile umask makes the result
 # stricter (0077 is already a no-op against owner-only bits, and 0177
 # would leave the file read only, which does not matter because it is
@@ -93,6 +101,15 @@ CACHE_FORMAT_VERSION = 1
 # if it is not owner-only.
 CACHE_DIRECTORY_MODE = 0o700
 CACHE_FILE_MODE = 0o600
+
+# How this module sets a mode on a descriptor, or None where the
+# platform has no such call -- os.fchmod is POSIX only and absent on
+# Windows. Bound here rather than called as os.fchmod() at the site so
+# that the tests for a missing call and for a refused one patch this
+# module. Reaching into os instead would mutate a stdlib module for
+# every other thing running in the interpreter, and a hard exit
+# mid-test would not put it back.
+_FCHMOD = getattr(os, 'fchmod', None)
 
 # How a write names its temporary file. Shared by the write which
 # creates one and the logout which sweeps up any left behind, because
@@ -217,8 +234,9 @@ def _write_atomically(path, document):
     valid one was -- the rename is the only moment anything changes,
     and it either happens or does not. The temporary file is in the
     same directory because a rename across filesystems is not atomic,
-    and mkstemp() creates it 0600 and exclusively, so the secret is
-    never in a file anyone else could open.
+    and mkstemp() creates it exclusively and owner-only, with
+    CACHE_FILE_MODE set on the descriptor before anything is written, so
+    the secret is never in a file anyone else could open.
     """
     directory = os.path.dirname(path)
     _ensure_directory(directory)
@@ -228,7 +246,45 @@ def _write_atomically(path, document):
         try:
             fd, temporary = tempfile.mkstemp(dir=directory, prefix=TEMPORARY_PREFIX,
                                              suffix=TEMPORARY_SUFFIX)
+            # Set from the constant rather than left to mkstemp's own
+            # 0600. The two agree today, and the point is that the
+            # constant decides: it was declared beside
+            # CACHE_DIRECTORY_MODE, documented as the mode this file is
+            # created with, and passed to nothing -- so changing it did
+            # nothing at all, which is the sort of constant that makes a
+            # later reader confident about something untrue. On the
+            # descriptor, so there is no window in which the path exists
+            # at a mode nobody chose, and before anything is written to
+            # it.
+            #
+            # Guarded through _FCHMOD, which is None where os.fchmod
+            # does not exist, because an AttributeError from here would
+            # be the one failure in this module which did not arrive as
+            # a CredentialCacheException naming the file. Where it is
+            # missing the verification below is what refuses: Windows
+            # reports 0666 for a writable file, which trips
+            # UNSAFE_FILE_BITS, so the cache is unusable there either
+            # way and this decides only whether that arrives as a
+            # refusal or as a traceback. The mode handling in this
+            # module is POSIX throughout -- owner-only bits, a 0700
+            # directory, a umask which can only clear -- and nothing
+            # here attempts a Windows equivalent of it.
+            #
+            # Inside the fdopen() rather than before it, so that the
+            # descriptor is closed on every path. Called on the file
+            # object's own descriptor, and before the first write, so
+            # both properties above still hold: the mode is set on the
+            # descriptor and not on the path, and nothing has been
+            # written when it is set. Before the move it ran between
+            # mkstemp() and fdopen(), where an OSError -- EPERM on some
+            # filesystems, EROFS, a sandbox refusing the call -- became
+            # a CredentialCacheException with the descriptor still open,
+            # the one path in this function that leaked one. The CLI
+            # exits straight afterwards; write_credentials() is library
+            # surface an embedder can call in a loop.
             with os.fdopen(fd, 'w') as f:
+                if _FCHMOD is not None:
+                    _FCHMOD(f.fileno(), CACHE_FILE_MODE)
                 json.dump(document, f, indent=4, sort_keys=True)
                 f.write('\n')
                 f.flush()
@@ -242,8 +298,8 @@ def _write_atomically(path, document):
             mode = stat.S_IMODE(os.stat(temporary).st_mode)
             if mode & UNSAFE_FILE_BITS:
                 raise CredentialCacheException(
-                    'Refusing to write %s: the temporary file was created with mode %04o rather than 0600.'
-                    % (path, mode))
+                    'Refusing to write %s: the temporary file\'s mode is %04o rather than %04o.'
+                    % (path, mode, CACHE_FILE_MODE))
 
             os.replace(temporary, path)
             temporary = None

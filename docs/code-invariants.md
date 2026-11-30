@@ -245,10 +245,17 @@ unparseable falls back to that same number. The flag is library-level:
 [human-login.md](human-login.md) is the reference. These are the
 invariants which read as tidy-up targets:
 
-- The cache file and its directory are **created** with their modes, not
-  created and then `chmod`ed: there must be no instant where a namespace
-  key is in a file another user can open. `credentials.py` says so where
-  somebody would otherwise undo it.
+- The cache file's and directory's modes are **decided by
+  `CACHE_FILE_MODE` and `CACHE_DIRECTORY_MODE`, and applied before the
+  first write**: the directory's by `os.mkdir()`, the file's by
+  `os.fchmod()` on the descriptor `mkstemp()` returns. There must be no
+  instant where a namespace key is in a file another user can open,
+  which is why the file's mode is set on the descriptor rather than on
+  the path -- it is not a create-then-`chmod`, and reading it as one and
+  tidying it away reintroduces the window. The constants must stay
+  wired to those two calls: `CACHE_FILE_MODE` being declared, documented
+  and passed to nothing was the bug, because editing it did nothing at
+  all. `credentials.py` says so where somebody would otherwise undo it.
 - `check_capability()` matches a **whole token**, not a substring, and
   the lookbehind and lookahead are load-bearing: `human-login` is a
   prefix of `human-login-metadata`. Simplifying it back to `in` makes a
@@ -275,3 +282,90 @@ invariants which read as tidy-up targets:
   login would send a pinned key to a host nobody named -- which can only
   refuse it, after the secret has already crossed to it. The cache then
   supplies the cluster and never either half of the credential.
+
+## Rendering What Something Else Supplied
+
+[namespace-keys.md](namespace-keys.md) and
+[human-login.md](human-login.md) describe what these fields are. The
+invariant is about who escapes them, and it reads as two helpers doing
+one job:
+
+- There are **two spellings on purpose**, and collapsing them to one
+  reintroduces a bug. `util.printable()` drops the characters a
+  terminal escape sequence is built from -- everything below `0x20`,
+  `DEL`, and the C1 range -- but **keeps newline and tab**, because it
+  was written for the prose a login says to a person and that prose is
+  laid out with them. `util.field()` is `printable(single_line=True)`
+  and turns those two into spaces as well. Every rendered field goes
+  through `field()`. Dropping `single_line=True` because "printable
+  already strips the control characters" leaves a value able to **forge
+  a record**: a key name of `evil\nkeyname` prints as a second row the
+  cluster never sent, in the comma separated mode most likely to be
+  read by a script. Disarming a sequence and forging a record are two
+  halves of one threat and need both halves of the rule.
+- **Both live in `util.py`, and the command groups bind the names
+  rather than redefining them.** `commandline/namespace.py` and
+  `commandline/auth.py` each do `_field = util.field`, because a
+  per-module wrapper -- even one that is only
+  `printable(value, single_line=True)` behind a docstring -- is the
+  same drift that moved `printable()` out of `auth.py` in the first
+  place, one level up. #471 extends the rule to nine more command
+  groups: that is nine bindings, not nine copies.
+- **Three classes of character go, not two.** C0, `DEL` and C1 are the
+  ordinal test. The other two are named in `_UNICODE_DISPLAY_CONTROLS`
+  because they are outside those ranges and would otherwise survive:
+  the **bidirectional overrides and isolates** `U+202A-U+202E` and
+  `U+2066-U+2069` (Trojan Source, CVE-2021-42574), which reorder what
+  is displayed without changing what was sent -- so a name can be made
+  to read as a different one, and an unterminated override carries past
+  the end of its field -- and the **line and paragraph separators**
+  `U+2028` and `U+2029`, which several pagers and editors break a line
+  on, which is record forging spelled in a character the newline test
+  does not see. These five are dropped in **both** modes, unlike
+  newline and tab, because nothing in this client lays anything out
+  with them. The cost is accepted and not overlooked: a metadata value
+  holding genuine right-to-left prose renders in its stored character
+  order rather than its display order, and `--output json` is the
+  faithful mode. What this client renders is identifiers, scopes,
+  states and operator-set metadata, so a name which cannot lie about
+  itself is worth more than correct bidi rendering of one.
+- **Every field, not every value a reader thinks is structured.** The
+  rule is that each field one of those command groups renders outside
+  the JSON mode is escaped -- including the ones the schema sends as a
+  number, such as an event's `duration` and a claim's `uuid`. A field
+  whose safety rests on the sender having chosen to send a number is
+  not covered by the rule, and it is the field a reader tidies the call
+  away from.
+- **The JSON renderers need neither.** `json.dumps()` with
+  `ensure_ascii` at its default escapes every character outside
+  `0x20-0x7e`, which is the whole of C0, `DEL` and C1. This is why
+  `_key_provenance()` escapes its string fallback and not the object
+  branch the schema actually sends, and why `--output json` is the
+  answer to a field which may contain a comma: the comma separated
+  modes have never been quoted CSV, which is a property of the format
+  rather than of the value.
+- `apiclient.py` composes **no cluster-supplied text into an error
+  message**, which is why `_unconfigured_advice()` counts the cached
+  credentials rather than naming one. `util` imports `apiclient`, so
+  `printable()` cannot be reached from there, and an error path is the
+  wrong place to invert that import. The one exception is deliberate
+  and documented on `_actual_request_url()`: `body_is_sensitive`
+  suppresses *logging* of a body, and a non-2xx response on the same
+  route still reaches the terminal as `APIException`'s text. Redacting
+  that would cost the diagnostics on every ordinary failure to guard
+  against a server echoing a submitted key, which is not this client's
+  behaviour.
+- **Every `OUTPUT == 'json'` branch prints.** `get-metadata` returned
+  its document instead, and click discards a command's return value in
+  standalone mode, so the verb emitted nothing -- in the one place the
+  advice above sends a reader, since free-form metadata is where a
+  comma actually turns up. It was the only one of the package's sixty
+  one JSON branches that returned rather than printed.
+- The scope is **two command groups**, not ten. The other nine render
+  cluster-supplied fields raw, which is
+  [#471](https://github.com/shakenfist/client-python/issues/471), and
+  separator quoting is
+  [#472](https://github.com/shakenfist/client-python/issues/472).
+  `sanitize_terminal_bytes()` is the unrelated bytes-level cousin for a
+  VM's console output, where a whole sequence has to be removed rather
+  than merely disarmed.

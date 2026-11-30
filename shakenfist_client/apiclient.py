@@ -483,6 +483,81 @@ def _cached_credential(apiurl=None):
     return None
 
 
+def _unconfigured_advice(suppress_configuration_lookup):
+    """Why no cluster was found, with the remedy that actually applies.
+
+    Asked nothing when the caller suppressed the configuration lookup.
+    That flag is documented as skipping all five sources, the cache
+    among them, and an embedder which opted out of every one of them
+    should not have its credential cache opened to compose an error
+    message -- nor be sent to "sf-client credential select", when a
+    selection would not have been consulted and so cannot fix anything.
+    The advice has to be gated on the same flag the sources are, or it
+    is the one path which reads the file the flag exists to avoid.
+
+    Otherwise there are two ways to arrive here and they need different
+    answers. Nobody has logged in and no configuration file names a
+    cluster, in which case the advice is to configure one. Or a login
+    cached credentials and selected none of them -- which is what
+    store_credential_set() does when an identity satisfies more than one
+    mapping rule -- and every command since has found nothing, because
+    with no API URL the cache is asked only for its selection.
+    "You have not specified the server" is true of that case and
+    useless: the person did log in. The remedy is named at login and by
+    nothing afterwards, which is where somebody gets stuck.
+
+    One unselected credential is the same dead end and not the same
+    sentence. It is reached without any contrivance, because
+    read_credentials() drops an expired credential and drops the
+    selection naming it along with it, so a login which cached two and
+    had one expire leaves exactly this. Nothing is ambiguous there: the
+    advice says the credential is not selected rather than that the
+    client cannot tell which was meant, and sends the person straight to
+    "credential select" rather than to a listing of one row.
+
+    Neither message names the credential, though naming it would read
+    better. The namespace and the key name in the cache came from the
+    cluster's mapping rules, and this string is an exception message
+    rendered to a terminal by whoever catches it -- the same place
+    commandline/namespace.py and commandline/auth.py put every
+    cluster-supplied field through _field() before printing. util
+    imports this module, so printable() cannot be called from here, and
+    an error path is the wrong place to invert that. The count is
+    computed here and carries nothing.
+
+    A cache which cannot be read is left to say so on the next command
+    that reads it properly. Advice is not worth turning into a second
+    failure.
+    """
+    generic = 'You have not specified the server to communicate with'
+    if suppress_configuration_lookup:
+        return generic
+
+    try:
+        cache = credentials.read_credentials()
+    except credentials.CredentialCacheException:
+        return generic
+
+    if not cache or not cache['credentials'] or cache['current']:
+        return generic
+
+    held = cache['credentials']
+    if len(held) == 1:
+        return (
+            '%s. A login cached one credential and it is not selected, so no '
+            'command can tell which cluster and namespace you mean. Run '
+            '"sf-client credential select" to use it, or pass --apiurl to '
+            'name the cluster.'
+            % generic)
+
+    return (
+        '%s. A login cached %d credentials and none of them is selected, so '
+        'no command can tell which cluster and namespace you mean. Run '
+        '"sf-client credential list" to see them and "sf-client credential '
+        'select" to choose one, or pass --apiurl to name the cluster.'
+        % (generic, len(held)))
+
+
 class Client:
     """A connection to one Shaken Fist cluster, as one namespace.
 
@@ -677,7 +752,7 @@ class Client:
 
         if not base_url:
             raise UnconfiguredException(
-                'You have not specified the server to communicate with')
+                _unconfigured_advice(suppress_configuration_lookup))
 
         self.base_url = base_url
         self.namespace = namespace
@@ -776,6 +851,16 @@ class Client:
         than merely describing one. _authenticate() avoids this method
         altogether for the same reason; a route which needs the status
         code mapping here cannot do that, so it says so instead.
+
+        The flag covers logging and nothing else. A non-2xx response is
+        still raised as an APIException carrying r.text, whatever the
+        flag says, and the CLI prints that text -- so the one remaining
+        way a body from one of these routes reaches a terminal is a
+        server which echoed the submitted key into an error message.
+        Redacting it would cost the diagnostics the exception exists
+        for, on every ordinary failure, to guard against a server
+        behaviour this client does not have; the choice is deliberate
+        rather than overlooked.
         """
         url = self.base_url + url
 
@@ -879,7 +964,7 @@ class Client:
 
     def _request_url(self, method, url, data=None, request_body_is_binary=False,
                      response_body_is_binary=False, stream=False,
-                     deadline=None):
+                     deadline=None, body_is_sensitive=False):
         # A redirecting API root was probed for here, before authenticating.
         # _collect_capabilities() settles it at construction instead, which
         # is both one request cheaper and the only version of the rule the
@@ -904,14 +989,16 @@ class Client:
                         method, url, data=data,
                         request_body_is_binary=request_body_is_binary,
                         response_body_is_binary=response_body_is_binary,
-                        stream=stream)
+                        stream=stream,
+                        body_is_sensitive=body_is_sensitive)
                 except UnauthenticatedException:
                     self.cached_auth = self._authenticate()
                     return self._actual_request_url(
                         method, url, data=data,
                         request_body_is_binary=request_body_is_binary,
                         response_body_is_binary=response_body_is_binary,
-                        stream=stream)
+                        stream=stream,
+                        body_is_sensitive=body_is_sensitive)
 
             except DependenciesNotReadyException as e:
                 # The API server will return a 406 exception when we have
@@ -2572,14 +2659,23 @@ class Client:
         return r.json()
 
     def add_namespace_key(self, namespace, key_name, key):
+        # Neither body is debug logged. The request carries the key's
+        # secret, in the clear, and the response carries it back when the
+        # cluster generated it. The logging filter sf-client installs
+        # catches a JWT, which a namespace key is not, so nothing else
+        # would redact one -- and `sf-client --verbose namespace add-key`
+        # is output somebody pastes into an issue.
         r = self._request_url('POST', '/auth/namespaces/' + namespace + '/keys',
-                              data={'key_name': key_name, 'key': key})
+                              data={'key_name': key_name, 'key': key},
+                              body_is_sensitive=True)
         return r.json()
 
     def update_namespace_key(self, namespace, key_name, key):
+        # The same, for the same reason: this body is a secret rather
+        # than a description of one.
         r = self._request_url(
             'PUT', '/auth/namespaces/' + namespace + '/keys/' + key_name,
-            data={'key': key})
+            data={'key': key}, body_is_sensitive=True)
         return r.json()
 
     def delete_namespace_key(self, namespace, key_name):

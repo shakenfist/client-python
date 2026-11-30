@@ -381,10 +381,12 @@ class CredentialsTestCase(testtools.TestCase):
         self.assertIn(self.path, str(e))
         self.assertIn(FAKE_KEY, self.read_raw())
 
-    def test_a_write_which_cannot_verify_the_mode_refuses(self):
-        # The mode of the temporary file is verified rather than
-        # assumed, so that a platform where mkstemp() or the umask
-        # behaved differently would be a refusal and not a leak.
+    def test_the_file_mode_comes_from_the_constant(self):
+        # CACHE_FILE_MODE used to be passed to nothing: the mode came
+        # from mkstemp()'s internal 0600, the two agreed, and changing
+        # the constant did nothing at all. It is set on the descriptor
+        # now, so a permissive mkstemp is corrected rather than merely
+        # detected by the verification below.
         real_mkstemp = tempfile.mkstemp
 
         def permissive_mkstemp(*args, **kwargs):
@@ -394,6 +396,166 @@ class CredentialsTestCase(testtools.TestCase):
 
         with mock.patch('shakenfist_client.credentials.tempfile.mkstemp',
                         permissive_mkstemp):
+            credentials.write_credentials([cached()], path=self.path)
+
+        self.assertEqual(
+            credentials.CACHE_FILE_MODE,
+            stat.S_IMODE(os.stat(self.path).st_mode))
+
+    def test_the_descriptor_is_closed_when_setting_the_mode_fails(self):
+        """A refused fchmod must not leak the descriptor mkstemp opened.
+
+        The call can fail for reasons that have nothing to do with this
+        code: EPERM on some filesystems, EROFS, a sandbox refusing it.
+        It used to run between mkstemp() and os.fdopen(), so the OSError
+        became a CredentialCacheException with the descriptor still open
+        -- the only path in write_credentials() where that was true.
+        sf-client exits straight afterwards, but write_credentials() is
+        library surface an embedder can call in a loop.
+
+        The fix is that the call happens inside the fdopen() whose
+        context manager closes the descriptor on the way out, so a
+        version which raises before reaching fdopen fails this test.
+        Nothing reopens a descriptor between the close and the check, so
+        the number cannot have been reused.
+        """
+        seen = []
+        real_mkstemp = tempfile.mkstemp
+
+        def recording_mkstemp(*args, **kwargs):
+            fd, name = real_mkstemp(*args, **kwargs)
+            seen.append(fd)
+            return fd, name
+
+        def refuse(fd, mode):
+            raise OSError(1, 'Operation not permitted')
+
+        with mock.patch.object(credentials.tempfile, 'mkstemp',
+                               recording_mkstemp):
+            with mock.patch.object(credentials, '_FCHMOD', refuse):
+                e = self.assertRaises(credentials.CredentialCacheException,
+                                      credentials.write_credentials,
+                                      [cached()], path=self.path)
+
+        self.assertIn(self.path, str(e))
+        self.assertIn('Operation not permitted', str(e))
+        self.assertIn('Any previous cache is unchanged', str(e))
+
+        self.assertEqual(1, len(seen))
+        self.assertRaises(OSError, os.fstat, seen[0])
+
+        # And nothing was left behind: no cache, and no temporary file.
+        self.assertFalse(os.path.exists(self.path))
+        self.assertEqual(
+            [], [n for n in os.listdir(os.path.dirname(self.path))
+                 if n.startswith(credentials.TEMPORARY_PREFIX)])
+
+    def test_the_mode_is_set_before_the_document_is_written(self):
+        """Both stated properties survive the move inside the fdopen().
+
+        The mode is set on the descriptor rather than on the path, so
+        there is no instant where the file exists at a mode nobody
+        chose; and it is set before the first write, so the secret is
+        never in a file at the wrong mode. Moving the call inside
+        os.fdopen() keeps the first only if it is still handed a
+        descriptor, and the second only if it stays ahead of
+        json.dump().
+
+        The ordering is observed on json.dump() and not on the file's
+        size, which was the first attempt and does not work: the write
+        goes into Python's buffer, so the descriptor still reports zero
+        bytes when the document has already been handed over. A mutant
+        which moves the fchmod after the dump survives a size check and
+        fails this one.
+        """
+        order = []
+        real_dump = credentials.json.dump
+        real_fchmod = credentials._FCHMOD
+
+        def recording_dump(*args, **kwargs):
+            order.append('dump')
+            return real_dump(*args, **kwargs)
+
+        def recording_fchmod(fd, mode):
+            # Recorded with what it was given, so that a version which
+            # chmod'd the path instead would not look the same.
+            order.append(('fchmod', os.fstat(fd).st_ino, mode))
+            return real_fchmod(fd, mode)
+
+        with mock.patch.object(credentials.json, 'dump', recording_dump):
+            with mock.patch.object(credentials, '_FCHMOD', recording_fchmod):
+                credentials.write_credentials([cached()], path=self.path)
+
+        self.assertEqual(2, len(order), order)
+        self.assertEqual('dump', order[1], order)
+
+        what, inode, mode = order[0]
+        self.assertEqual('fchmod', what)
+        self.assertEqual(credentials.CACHE_FILE_MODE, mode)
+        # The descriptor it was handed is the file which became the
+        # cache, which is what "on the descriptor" means here.
+        self.assertEqual(os.stat(self.path).st_ino, inode)
+
+        self.assertEqual(
+            credentials.CACHE_FILE_MODE,
+            stat.S_IMODE(os.stat(self.path).st_mode))
+        self.assertTrue(os.path.getsize(self.path) > 0)
+
+    def test_a_platform_without_fchmod_refuses_rather_than_tracebacks(self):
+        """Every failure in this module arrives as a CredentialCacheException.
+
+        os.fchmod does not exist on Windows, so an unguarded call would
+        be the one failure here which arrived as an AttributeError
+        naming nothing. The cache is unusable on that platform either
+        way -- os.stat reports 0666 for a writable file, which is what
+        the verification refuses on -- so what the guard decides is
+        whether that arrives as this module's refusal or as a
+        traceback.
+        """
+        # Patched on this module rather than by deleting os.fchmod.
+        # The deletion worked, but it was visible process-wide for the
+        # duration -- to a logging handler, another library's cleanup,
+        # a runner plugin -- and a hard interpreter exit mid-test would
+        # have left the real os module without a POSIX function. This
+        # is also what the module does on Windows: the attribute is
+        # absent, so getattr() leaves _FCHMOD None.
+        absent = mock.patch.object(credentials, '_FCHMOD', None)
+        absent.start()
+        self.addCleanup(absent.stop)
+
+        real_mkstemp = tempfile.mkstemp
+
+        def permissive_mkstemp(*args, **kwargs):
+            fd, name = real_mkstemp(*args, **kwargs)
+            os.chmod(name, 0o644)
+            return fd, name
+
+        with mock.patch('shakenfist_client.credentials.tempfile.mkstemp',
+                        permissive_mkstemp):
+            e = self.assertRaises(credentials.CredentialCacheException,
+                                  credentials.write_credentials,
+                                  [cached()], path=self.path)
+
+        self.assertIn(self.path, str(e))
+        self.assertIn('0644', str(e))
+
+    def test_a_write_which_cannot_verify_the_mode_refuses(self):
+        # The mode of the temporary file is verified rather than
+        # assumed, so that a platform where neither mkstemp() nor
+        # fchmod() produced an owner-only file would be a refusal and
+        # not a leak. Both have to be defeated to reach it now, which is
+        # what makes this a backstop rather than the guard: the test
+        # above is the guard.
+        real_mkstemp = tempfile.mkstemp
+
+        def permissive_mkstemp(*args, **kwargs):
+            fd, name = real_mkstemp(*args, **kwargs)
+            os.chmod(name, 0o644)
+            return fd, name
+
+        with mock.patch('shakenfist_client.credentials.tempfile.mkstemp',
+                        permissive_mkstemp), \
+                mock.patch.object(credentials, '_FCHMOD', mock.Mock()):
             self.assertRaises(credentials.CredentialCacheException,
                               credentials.write_credentials,
                               [cached()], path=self.path)
