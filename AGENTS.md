@@ -24,7 +24,8 @@ tox -eflake8
 # Run all tox environments
 tox
 
-# Install the pre-commit hooks (actionlint, shellcheck, skillsaw, tox)
+# Install the pre-commit hooks (actionlint, shellcheck, skillsaw,
+# source size ratchet, tox)
 pre-commit install
 ```
 
@@ -75,6 +76,10 @@ about to change before changing it:
   `entry_points().get(group, [])` below it
 - Single quotes for strings, double quotes for docstrings
 - Max line length: 120 characters
+- A source file over 1,500 lines is listed in
+  `tools/source-size-baseline` and may not grow past its entry:
+  raise the entry in the same change and say why in the pull
+  request description. See `docs/development.md`
 - Trim trailing whitespace
 
 ## Testing
