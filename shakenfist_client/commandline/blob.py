@@ -177,7 +177,8 @@ def blob_show(ctx, uuid=None):
 @blob.command(name='events', help='Display events for a blob')
 @click.argument('blob_uuid', type=click.STRING)
 @click.option('-t', '--type', help='The event type to return')
-@click.option('-l', '--limit', help='The maximum number of events to return')
+@click.option('-l', '--limit', type=int,
+              help='The maximum number of events to return')
 @click.pass_context
 def blob_events(ctx, blob_uuid=None, type=None, limit=None):
     events = ctx.obj['CLIENT'].get_blob_events(
