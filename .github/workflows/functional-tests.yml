@@ -213,6 +213,61 @@ jobs:
       issues: write
     uses: shakenfist/actions/.github/workflows/pr-auto-review.yml@main
 
+  # The source size ratchet, from shakenfist/development's
+  # templates/source-size-ratchet/. A job of its own rather than a step
+  # in sanity_checks: the check is stdlib Python over `git ls-files` and
+  # needs none of that job's venv, tox or uv, so it reports under its
+  # own name and finishes in seconds.
+  #
+  # .pre-commit-config.yaml declares the same check as a hook, but that
+  # hook gates only a commit made with hooks installed. This lane is
+  # what gates a merge, and a branch pushed with --no-verify, because CI
+  # here runs hooks one at a time rather than with a single
+  # `pre-commit run --all-files`.
+  #
+  # It does not consume check_paths, for the reason the hook is
+  # always_run: a source file anywhere, or the baseline or the exclude
+  # file, can change the verdict, and the job takes seconds.
+  source_size_ratchet:
+    name: "Source size ratchet"
+    # Fork-guarded, because the job runs tools/source-size-ratchet.py
+    # from the checkout, which a fork can edit, and these runners are
+    # self-hosted and shared: running a fork's version of the script
+    # would be arbitrary code execution on our own infrastructure. The
+    # consequence is deliberate -- a fork pull request reports no
+    # ratchet verdict, and can_enqueue counts the skip as success --
+    # and the fix for it is not dropping the guard but running the
+    # ratchet from a trusted workflow against a pinned copy of the
+    # script. On the merge queue the event is merge_group, so the job
+    # runs and measures the tree that is about to land.
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, static]
+    # A checkout and a few seconds of stdlib Python. This is the
+    # backstop for the checkout.
+    timeout-minutes: 10
+    # The script reads the tree and nothing else.
+    permissions:
+      contents: read
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-source-size-ratchet
+      cancel-in-progress: true
+
+    steps:
+      # Nothing here pushes, and the script below would otherwise find
+      # the token in the checkout's git config.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # -I (isolated mode) keeps tools/ off sys.path, so a module a pull
+      # request plants there, such as tools/fnmatch.py, cannot shadow
+      # the standard library and run inside the check.
+      - name: Check source files against the baseline
+        run: python3 -I tools/source-size-ratchet.py
+
   # The two checks the merge queue's ruleset requires, each collecting
   # this workflow's jobs into one result. "Can enqueue" reports on pull
   # requests and "Can merge" on merge queue entries; each is skipped,
@@ -220,7 +275,10 @@ jobs:
   # succeed, with one exception: when check_paths found a docs-only
   # change, sanity_checks and functional_matrix are skipped by design and
   # count as passed. check_paths itself must always succeed, so a filter
-  # that failed cannot pass for a docs-only verdict. The automated
+  # that failed cannot pass for a docs-only verdict. "Can enqueue"
+  # carries one further exception, for source_size_ratchet skipped by
+  # its fork guard; "Can merge" needs none, because that job runs on a
+  # merge_group event. The automated
   # reviewer is advisory and deliberately not in needs: it must not be
   # able to block a merge on an API hiccup.
   can_enqueue:
@@ -229,6 +287,10 @@ jobs:
       - check_paths
       - sanity_checks
       - functional_matrix
+      # Skipped on a fork pull request, which the outcome check below
+      # counts as success; see the job's own note for why that trade is
+      # deliberate.
+      - source_size_ratchet
     # always(), not !cancelled(): if the run is cancelled as a
     # whole, this must still run and fail on the cancelled needs.
     # A skipped check satisfies a required one, so a skip here
@@ -244,7 +306,7 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
           CODE_CHANGED: ${{ needs.check_paths.outputs.code_changed }}
         run: |
-          echo "ALL_SUCCESS=$(echo "${NEEDS_JSON}" | jq --arg code_changed "${CODE_CHANGED}" 'to_entries | map(.value.result == "success" or (.key != "check_paths" and $code_changed == "false" and .value.result == "skipped")) | all')" >> "${GITHUB_ENV}"
+          echo "ALL_SUCCESS=$(echo "${NEEDS_JSON}" | jq --arg code_changed "${CODE_CHANGED}" 'to_entries | map(.value.result == "success" or (.key != "check_paths" and $code_changed == "false" and .value.result == "skipped") or (.key == "source_size_ratchet" and .value.result == "skipped")) | all')" >> "${GITHUB_ENV}"
       - name: Check outcomes
         run: |
           [ "${ALL_SUCCESS}" == true ]
@@ -255,6 +317,9 @@ jobs:
       - check_paths
       - sanity_checks
       - functional_matrix
+      # Never skipped here: the job's fork guard passes on a
+      # merge_group event, so the tree about to land is measured.
+      - source_size_ratchet
     # always(), not !cancelled(): if the run is cancelled as a
     # whole, this must still run and fail on the cancelled needs.
     # A skipped check satisfies a required one, so a skip here

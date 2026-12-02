@@ -16,12 +16,52 @@ dispatched (a "please retest" comment dispatches it through
 | Check paths | Decides whether the change touches anything outside `docs/` and `mkdocs.yml`. A documentation-only change skips the two jobs below. |
 | `sanity_checks` | flake8 on the changed files, an install of the requirements, and the unit tests (`tox -epy3`). |
 | Smoke cluster | Deploys a single-node Shaken Fist cluster with this change's client and the server from shakenfist `develop`, through `smoke-cluster.yml` in shakenfist/actions, and runs the smoke suite against it. |
+| Source size ratchet | Checks every source file against `tools/source-size-baseline`, so a file that is already over 1,500 lines cannot grow without the change saying so. See [below](#source-size). |
 | Automated reviewer | Reviews the pull request once the sanity checks pass. Pull requests only, and advisory. |
 | Can enqueue, Can merge | The checks the merge queue requires, described below. |
 
 Documentation-only changes are filtered by a job rather than by
 `paths-ignore`, so that the workflow always reports: a required check
 in a workflow that never ran would block the merge forever.
+
+## Source size
+
+A file that is already too long rarely got there in one pull request.
+It grows a few dozen lines at a time, each landing reviewed on its own
+merits, and none of them is the one that made it large, so a review
+scoped to a diff never sees it. `tools/source-size-ratchet.py` closes
+that gap: every source file longer than 1,500 lines -- the length at
+which a file wants a stated reason to stay whole -- is listed in
+`tools/source-size-baseline` with its current length.
+
+A listed file may stay that long for ever. It may not grow, and no new
+file may cross the line, unless the change that does it also raises
+that file's entry by hand, which is a one-line diff a reviewer cannot
+scroll past. The reason for the growth goes in the pull request
+description, not in the baseline, because the tool rewrites that
+file's comments away. Nothing here asks anyone to split a listed file:
+the baseline is a starting point rather than an endorsement, and
+splitting at a line number rather than at a seam is worse than the
+long file.
+
+Shrinking needs no edit. An entry higher than its file is not a
+failure, and `python3 -I tools/source-size-ratchet.py --update` lowers
+entries and drops files that fell under the threshold. It never raises
+an entry, because that is the reviewable decision.
+
+The check runs as a pre-commit hook and as the "Source size ratchet"
+job in `functional-tests.yml`, which is what gates a merge and a
+branch pushed with `--no-verify`. It measures the whole tree rather
+than the diff, so an entry raised on a branch can be stale by the time
+the queue runs: if another change grows the same file first, re-run
+the tool after rebasing.
+
+`tools/source-size-ratchet.py` is a byte-for-byte copy of
+`templates/source-size-ratchet/source-size-ratchet.py` in
+shakenfist/development, and the 1,500-line threshold is a constant in
+it rather than a flag so that one review of the template is a review
+of every copy. Change it there and re-sync, rather than editing this
+copy.
 
 ## Merging
 
@@ -35,9 +75,14 @@ administrator bypassing it, cannot be released until a later commit has
 gone through the queue.
 
 "Can enqueue" and "Can merge" each require every other job in the
-workflow to succeed. The one exception is a documentation-only change,
-where the skipped sanity checks and smoke cluster count as passed. A
-new job in `functional-tests.yml` belongs in the `needs:` of both.
+workflow to succeed. There are two exceptions. A documentation-only
+change skips the sanity checks and the smoke cluster, which both gates
+then count as passed. And a pull request from a fork skips the source
+size ratchet, which only "Can enqueue" counts as passed: the ratchet
+runs a script from the checkout, so it is fork-guarded, and on the
+queue the event is `merge_group` rather than `pull_request`, so the job
+runs there and "Can merge" has no reason to forgive it. A new job in
+`functional-tests.yml` belongs in the `needs:` of both.
 
 The queue builds one entry at a time (`max_entries_to_build: 1` in the
 `develop` ruleset). The workflow's concurrency groups depend on that:
