@@ -131,6 +131,36 @@ in the server repository, so until that is written the `--help` text
 on `instance execute`, `upload` and `download` is what a user has, and
 a page here would be the second place the story is told.
 
+## The Mode on instance upload
+
+`sf-client instance upload` sends the uploaded file's permissions to
+the server as the `mode` of the agent operation's `chmod` command. The
+spelling it sends looks wrong twice over and is not:
+
+- It is a **string**, not the `os.stat()` integer the command used to
+  pass. The server declares `mode` as a string, so with schema
+  enforcement on, an integer is refused before the handler runs:
+  `Malformed Request: mode: Not a valid string` (issue #428), and the
+  file never reaches the guest although the blob uploaded.
+- It is **decimal**, not the octal `644` a human would write for a
+  mode. Both readers of a numeric mode use `int()`, base ten: the API
+  handler validates with `int(mode)`, and the sidechannel's
+  `ChmodCommand` converts with `int(cmd['mode'])` before handing the
+  result to `symbolicmode.chmod()`, which applies an integer as the raw
+  mode value. So `'644'` means decimal 644, which is `0o1204`: the
+  sticky bit, and permissions nobody asked for. The issue's own
+  suggested fix had this bug. `symbolicmode` parses a *digit string* as
+  octal and an *int* as a raw mode, and only the int path is reachable
+  from here.
+- `stat.S_IMODE()` is applied, so the file type bits `st_mode` carries
+  do not travel. They were only ever harmless because `chmod()` ignores
+  them.
+
+A symbolic mode (`u=rw,g=r,o=r`) is the other spelling the server
+accepts, and it is read by the fallback branch in both places. It is
+not used here because it cannot express the setuid, setgid and sticky
+bits that a numeric mode carries exactly.
+
 ## Agent Operation Dependencies
 
 `depends_on` and `runs_after` order in-guest agent operations on the

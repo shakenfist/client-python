@@ -631,3 +631,55 @@ class DownloadDeadlineOptionsTestCase(testtools.TestCase):
 
         self.assertEqual(0, result.exit_code, result.output)
         self.assertIn('--deadline, --progress-timeout', result.output)
+
+
+class UploadModeTestCase(testtools.TestCase):
+    """The mode ``sf-client instance upload`` sends for the uploaded file.
+
+    The server declares ``mode`` as a string, so the ``st_mode`` integer
+    this command used to send is refused by schema enforcement before the
+    handler runs ("Malformed Request: mode: Not a valid string", issue
+    #428). Both readers of a numeric mode parse it with ``int()``, base
+    ten, so the string has to be the decimal spelling: the octal one a
+    human would write is read as a different mode entirely.
+    """
+
+    def _invoke(self, file_mode):
+        client = mock.Mock()
+        client.check_capability.side_effect = lambda name: {
+            'blob-search-by-hash': False,
+            'agentoperation-deadlines': True}[name]
+        runner = CliRunner()
+        with tempfile.NamedTemporaryFile() as source:
+            os.chmod(source.name, file_mode)
+            with mock.patch.object(
+                    util, 'upload_artifact_with_progress',
+                    return_value={'uuid': 'art-uuid', 'blob_uuid': 'blob-uuid'}):
+                result = runner.invoke(
+                    instance_cmd.instance,
+                    ['upload', 'inst-ref', source.name, '/dest'],
+                    obj={'CLIENT': client, 'OUTPUT': 'pretty'},
+                    catch_exceptions=False)
+        return result, client.instance_put_blob.call_args.args[3]
+
+    def test_mode_is_a_string(self):
+        result, mode = self._invoke(0o644)
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertIsInstance(mode, str)
+
+    def test_mode_is_the_decimal_spelling_of_the_permission_bits(self):
+        # 0o644 is 420 in decimal, and 420 is what int(mode) must yield
+        # on the other side. '644' would be read as 644, which is 0o1204.
+        for file_mode, expected in ((0o644, '420'), (0o755, '493'),
+                                    (0o600, '384')):
+            result, mode = self._invoke(file_mode)
+            self.assertEqual(0, result.exit_code, result.output)
+            self.assertEqual(expected, mode)
+
+    def test_the_file_type_bits_are_not_sent(self):
+        # st_mode for a regular file is 0o100644, and chmod() only
+        # ignored the 0o100000 because the kernel does.
+        result, mode = self._invoke(0o644)
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual(0o644, int(mode))
+        self.assertNotEqual(str(0o100644), mode)

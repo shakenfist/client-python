@@ -3,6 +3,7 @@ import datetime
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -861,9 +862,22 @@ def instance_upload(ctx, instance_ref=None, source=None, destination=None,
             'upload-to-%s' % instance_ref, blob['uuid'], source_url=None)
     print('Created artifact %s' % artifact['uuid'])
 
+    # The mode goes on the wire as a decimal string, which looks wrong
+    # twice over and is not. It has to be a *string* because the server
+    # declares mode as one and schema enforcement refuses an integer
+    # before the handler runs (issue #428). It has to be *decimal*
+    # because both readers parse a numeric mode with int(), base ten --
+    # external_api/instance.py validates with int(mode) and the
+    # sidechannel's ChmodCommand converts with int(cmd['mode']) before
+    # handing the result to symbolicmode.chmod() -- so the octal
+    # spelling a human would write, '644', is read as decimal 644, which
+    # is 0o1204, and sets permissions nobody asked for. S_IMODE also
+    # drops the file type bits that st_mode carries and chmod only ever
+    # ignored.
     st = os.stat(source)
     ctx.obj['CLIENT'].instance_put_blob(
-            instance_ref, artifact['blob_uuid'], destination, st.st_mode,
+            instance_ref, artifact['blob_uuid'], destination,
+            str(stat.S_IMODE(st.st_mode)),
             deadline_seconds=deadline, progress_timeout_seconds=progress_timeout)
 
 
