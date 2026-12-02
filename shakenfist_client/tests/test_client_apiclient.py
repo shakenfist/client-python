@@ -195,6 +195,74 @@ class ApiClientTestCase(testtools.TestCase):
         self._create_with_video(video)
         self.assertEqual({'model': 'qxl', 'memory': '65536'}, video)
 
+    def _client(self, capable=True):
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.root_html = 'artifact-upload-types' if capable else 'artifact-metadata'
+        return client
+
+    def test_upload_artifact_sends_the_artifact_type(self):
+        # The parameter was accepted, capability checked, and then left
+        # out of the request, so every upload which asked for 'other'
+        # created an image instead -- including the server's own CI agent
+        # operation tests (issue #430).
+        client = self._client()
+        client.upload_artifact('name', 'up-uuid', artifact_type='other')
+
+        self.mock_request.assert_called_with(
+            'POST', '/artifacts/upload/name',
+            data={'upload_uuid': 'up-uuid', 'source_url': None,
+                  'shared': False, 'namespace': None,
+                  'artifact_type': 'other'})
+
+    def test_upload_artifact_defaults_to_image(self):
+        client = self._client()
+        client.upload_artifact('name', 'up-uuid')
+
+        self.assertEqual(
+            'image',
+            self.mock_request.call_args.kwargs['data']['artifact_type'])
+
+    def test_blob_artifact_sends_the_artifact_type(self):
+        # blob_artifact() did not even accept the parameter, so wrapping
+        # an existing blob always made an image.
+        client = self._client()
+        client.blob_artifact('name', 'blob-uuid', artifact_type='other')
+
+        self.mock_request.assert_called_with(
+            'POST', '/artifacts/upload/name',
+            data={'blob_uuid': 'blob-uuid', 'source_url': None,
+                  'shared': False, 'namespace': None,
+                  'artifact_type': 'other'})
+
+    def test_blob_artifact_defaults_to_image(self):
+        client = self._client()
+        client.blob_artifact('name', 'blob-uuid')
+
+        self.assertEqual(
+            'image',
+            self.mock_request.call_args.kwargs['data']['artifact_type'])
+
+    def test_an_incapable_server_is_sent_no_artifact_type(self):
+        # Not merely polite: a request body merges into the handler's
+        # keyword arguments on the server side, so a key a server does
+        # not declare is a TypeError there rather than an ignored field.
+        for call in (lambda c: c.upload_artifact('name', 'up-uuid'),
+                     lambda c: c.blob_artifact('name', 'blob-uuid')):
+            client = self._client(capable=False)
+            call(client)
+            self.assertNotIn(
+                'artifact_type',
+                self.mock_request.call_args.kwargs['data'])
+
+    def test_an_incapable_server_refuses_a_type_other_than_image(self):
+        for call in (lambda c: c.upload_artifact('name', 'up-uuid',
+                                                 artifact_type='other'),
+                     lambda c: c.blob_artifact('name', 'blob-uuid',
+                                               artifact_type='other')):
+            client = self._client(capable=False)
+            self.assertRaises(apiclient.IncapableException, call, client)
+
     def test_snapshot_instance(self):
         client = apiclient.Client(suppress_configuration_lookup=True,
                                   base_url='http://localhost:13000')

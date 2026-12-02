@@ -282,17 +282,21 @@ def checksum_with_progress_from_file_like_object(client, source_file_object, siz
 
 
 def upload_artifact_with_progress(client, name, source, source_url,
-                                  namespace=None, shared=False):
+                                  namespace=None, shared=False,
+                                  artifact_type='image'):
     st = os.stat(source)
     with open(source, 'rb') as f:
         return upload_artifact_with_progress_file_like_object(
             client, name, f, st.st_size, source_url, namespace=namespace,
-            shared=shared)
+            shared=shared, artifact_type=artifact_type)
 
 
+# artifact_type is carried through both helpers because they are the only
+# callers of Client.upload_artifact() in this package, so without it the
+# parameter is unreachable from anything but a direct apiclient call.
 def upload_artifact_with_progress_file_like_object(
         client, name, source_file_object, size, source_url, namespace=None,
-        shared=False):
+        shared=False, artifact_type='image'):
     # We do not use send_upload_file because we want to hook in our own
     # progress bar.
     buffer_size = 4096
@@ -338,5 +342,6 @@ def upload_artifact_with_progress_file_like_object(
 
     print('Creating artifact')
     artifact = client.upload_artifact(
-        name, upload['uuid'], source_url=source_url, shared=shared, namespace=namespace)
+        name, upload['uuid'], source_url=source_url, shared=shared,
+        namespace=namespace, artifact_type=artifact_type)
     return artifact

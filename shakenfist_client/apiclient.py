@@ -1578,38 +1578,65 @@ class Client:
                               })
         return r.json()
 
+    def _artifact_type_body(self, artifact_type):
+        """The artifact_type element of an upload body, if it can be sent.
+
+        The capability and the endpoint's artifact_type parameter arrived
+        in the same server commit, so the capability is exactly the test
+        for "this server will understand the field". That test is not
+        optional politeness: a request body merges into the handler's
+        keyword arguments on the server side, so a key an older server
+        does not declare is a TypeError there rather than a field it
+        ignores.
+
+        Asking for a type other than image against such a server is a
+        refusal rather than a silent downgrade, which is what the
+        parameter promised and never delivered -- it was accepted,
+        checked, and then left out of the request, so every upload that
+        asked for 'other' created an image (issue #430).
+        """
+        if self.check_capability('artifact-upload-types'):
+            return {'artifact_type': artifact_type}
+
+        if artifact_type != 'image':
+            raise IncapableException(
+                'The API server version you are talking to does not support '
+                'specifying upload artifact types other than image.')
+
+        return {}
+
     def upload_artifact(self, name, upload_uuid, source_url=None, shared=False,
                         namespace=None, artifact_type='image'):
         if '/' in name:
             raise InvalidException('Names must not contain /')
 
-        if artifact_type != 'image':
-            if not self.check_capability('artifact-upload-types'):
-                raise IncapableException(
-                    'The API server version you are talking to does not support '
-                    'specifying upload artifact types other than image.')
+        data = {
+            'upload_uuid': upload_uuid,
+            'source_url': source_url,
+            'shared': shared,
+            'namespace': namespace
+        }
+        data.update(self._artifact_type_body(artifact_type))
 
         r = self._request_url('POST', '/artifacts/upload/%s' % name,
-                              data={
-                                  'upload_uuid': upload_uuid,
-                                  'source_url': source_url,
-                                  'shared': shared,
-                                  'namespace': namespace
-                              })
+                              data=data)
         return r.json()
 
     def blob_artifact(self, name, blob_uuid, source_url=None, shared=False,
-                      namespace=None):
+                      namespace=None, artifact_type='image'):
         if '/' in name:
             raise InvalidException('Names must not contain /')
 
+        data = {
+            'blob_uuid': blob_uuid,
+            'source_url': source_url,
+            'shared': shared,
+            'namespace': namespace
+        }
+        data.update(self._artifact_type_body(artifact_type))
+
         r = self._request_url('POST', '/artifacts/upload/%s' % name,
-                              data={
-                                  'blob_uuid': blob_uuid,
-                                  'source_url': source_url,
-                                  'shared': shared,
-                                  'namespace': namespace
-                              })
+                              data=data)
         return r.json()
 
     def get_artifact(self, artifact_ref, namespace=None):

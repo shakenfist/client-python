@@ -131,6 +131,31 @@ in the server repository, so until that is written the `--help` text
 on `instance execute`, `upload` and `download` is what a user has, and
 a page here would be the second place the story is told.
 
+## Artifact Uploads
+
+`upload_artifact()` and `blob_artifact()` send `artifact_type` only to a
+server which advertises the `artifact-upload-types` capability, and
+`_artifact_type_body()` is the one place that decides it. The gate looks
+like belt and braces over a field an older server would ignore, and it
+is not:
+
+- A request body **merges into the handler's keyword arguments** on the
+  server side (`external_api/base.py`'s `log_request`), so a key the
+  server does not declare is a `TypeError` in the handler -- a 500,
+  not an ignored field. The capability and the endpoint's
+  `artifact_type` parameter arrived in the same server commit, so the
+  capability is exactly the test for "this server will understand the
+  field".
+- Asking for a type other than `image` against such a server **raises**
+  rather than quietly uploading an image. The silent downgrade is the
+  bug this replaced: the parameter was accepted, capability checked,
+  and then left out of the request, so every caller that asked for
+  `other` got an image and nothing said so (issue #430).
+- Both upload helpers in `util.py` carry `artifact_type` through,
+  because they are the only callers of `upload_artifact()` in this
+  package. Without it the parameter is unreachable from anything but a
+  direct `apiclient` call, which is how it came to be dead.
+
 ## The Mode on instance upload
 
 `sf-client instance upload` sends the uploaded file's permissions to

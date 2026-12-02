@@ -1,3 +1,8 @@
+import io
+import os
+import tempfile
+from unittest import mock
+
 import testtools
 
 from shakenfist_client import util
@@ -228,3 +233,58 @@ class SpecBooleanTestCase(testtools.TestCase):
     def test_a_real_boolean_passes_through(self):
         self.assertIs(True, util.spec_boolean(True))
         self.assertIs(False, util.spec_boolean(False))
+
+
+class UploadArtifactWithProgressTestCase(testtools.TestCase):
+    """The upload helpers are the only callers of upload_artifact().
+
+    Without artifact_type carried through them, the parameter is
+    unreachable from anything but a direct apiclient call, which is how
+    it came to be dead in the first place (issue #430).
+    """
+
+    def _upload(self, **kwargs):
+        client = mock.Mock()
+        client.create_upload.return_value = {'uuid': 'up-uuid', 'node': 'sf-1'}
+        sent = []
+
+        def send_upload(upload_uuid, data):
+            sent.append(data)
+            return sum(len(d) for d in sent)
+
+        client.send_upload.side_effect = send_upload
+        body = b'some artifact bytes'
+        util.upload_artifact_with_progress_file_like_object(
+            client, 'name', io.BytesIO(body), len(body), None, **kwargs)
+        return client.upload_artifact.call_args.kwargs
+
+    def test_artifact_type_reaches_the_client(self):
+        self.assertEqual('other', self._upload(artifact_type='other')['artifact_type'])
+
+    def test_artifact_type_defaults_to_image(self):
+        self.assertEqual('image', self._upload()['artifact_type'])
+
+    def test_artifact_type_reaches_the_client_from_a_path(self):
+        # The path wrapper is the one the CLI calls; it has its own
+        # keyword list, so carrying the type through only the file like
+        # object helper would leave the CLI's route unable to name one.
+        client = mock.Mock()
+        client.create_upload.return_value = {'uuid': 'up-uuid', 'node': 'sf-1'}
+        sent = []
+
+        def send_upload(upload_uuid, data):
+            sent.append(data)
+            return sum(len(d) for d in sent)
+
+        client.send_upload.side_effect = send_upload
+        with tempfile.NamedTemporaryFile(delete=False) as source:
+            source.write(b'some artifact bytes')
+            name = source.name
+        self.addCleanup(os.unlink, name)
+
+        util.upload_artifact_with_progress(
+            client, 'name', name, None, artifact_type='other')
+
+        self.assertEqual(
+            'other',
+            client.upload_artifact.call_args.kwargs['artifact_type'])
