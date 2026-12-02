@@ -325,7 +325,22 @@ def _parse_detailed_netspec(spec):
 
         value = s[1]
         if s[0] == 'float':
-            value = s[1] in ['true', 'True']
+            # Read the way the API reads it, not with a list of the two
+            # spellings this client happened to think of. float=yes,
+            # float=1, float=on and float=TRUE all mean true to the
+            # server, to the published schema and to the ansible
+            # collection, and each of them silently meant false here, so
+            # the instance came up without a floating IP and nothing said
+            # why (issue #401).
+            value = util.spec_boolean(s[1])
+            if value is None:
+                # Refused rather than guessed at. The server reads an
+                # unknown spelling as bool(), which makes every non-empty
+                # string true, so sending it on would turn a typo into a
+                # floating IP nobody asked for.
+                raise click.BadParameter(
+                    'float=%s is not a boolean: use %s'
+                    % (s[1], util.API_BOOLEAN_HELP))
 
         defn[s[0]] = value
 
@@ -357,7 +372,10 @@ order you specify them being significant.
               shell_complete=util.get_networks,
               help='As for --networkspec, but with implied float of the interface.')
 @click.option('-N', '--networkspec', type=click.STRING, multiple=True,
-              help='A long form "networkspec" definition of a network to attach.')
+              help=('A long form "networkspec" definition of a network to attach. '
+                    'Its float= value takes any boolean spelling the API accepts -- '
+                    'true, yes, on, 1, t, y and the matching false set, each also '
+                    'Capitalised or in UPPER CASE -- and anything else is refused.'))
 @click.option('-d', '--disk', type=click.STRING, multiple=True,
               help='A short from definition of a disk to attach.')
 @click.option('-D', '--diskspec', type=click.STRING, multiple=True,
@@ -986,7 +1004,10 @@ def instance_await(ctx, instance_ref=None):
 @click.option('-f', '--floated', type=click.STRING, shell_complete=util.get_networks,
               help='As for --networkspec, but with implied float of the interface.')
 @click.option('-N', '--networkspec', type=click.STRING,
-              help='A long form "networkspec" definition of a network to attach.')
+              help=('A long form "networkspec" definition of a network to attach. '
+                    'Its float= value takes any boolean spelling the API accepts -- '
+                    'true, yes, on, 1, t, y and the matching false set, each also '
+                    'Capitalised or in UPPER CASE -- and anything else is refused.'))
 @click.pass_context
 def instance_add_interface(ctx, instance_ref=None, floated=None, network=None,
                            networkspec=None):

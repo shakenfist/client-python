@@ -198,3 +198,33 @@ class FieldTestCase(testtools.TestCase):
         self.assertIs(util.field, namespace._field)
         self.assertIs(util.field, auth._field)
         self.assertIs(util.printable, auth._printable)
+
+
+class SpecBooleanTestCase(testtools.TestCase):
+    """util.spec_boolean() reads a boolean the way the API does.
+
+    The sets are marshmallow's, because the server reads a caller's
+    boolean with validation.declared_boolean(), which is keyed on
+    fields.Boolean.truthy and .falsy. An unknown spelling comes back as
+    None so the caller can refuse it rather than resolve it (issue #401).
+    """
+
+    def test_true_spellings(self):
+        for value in ('1', 't', 'T', 'true', 'True', 'TRUE', 'y', 'Y',
+                      'yes', 'Yes', 'YES', 'on', 'On', 'ON'):
+            self.assertIs(True, util.spec_boolean(value), value)
+
+    def test_false_spellings(self):
+        for value in ('0', 'f', 'F', 'false', 'False', 'FALSE', 'n', 'N',
+                      'no', 'No', 'NO', 'off', 'Off', 'OFF'):
+            self.assertIs(False, util.spec_boolean(value), value)
+
+    def test_unknown_spellings_are_none(self):
+        # Including the mixed case marshmallow itself does not accept, so
+        # this client and the cluster refuse the same set.
+        for value in ('maybe', 'tRuE', 'FaLsE', '', '2', 'oui', None):
+            self.assertIsNone(util.spec_boolean(value), value)
+
+    def test_a_real_boolean_passes_through(self):
+        self.assertIs(True, util.spec_boolean(True))
+        self.assertIs(False, util.spec_boolean(False))

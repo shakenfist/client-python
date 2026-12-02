@@ -126,6 +126,52 @@ def field(value):
     return printable(value, single_line=True)
 
 
+# The spellings the API reads as a boolean. The server reads a caller's
+# boolean with validation.declared_boolean(), which is keyed on
+# marshmallow's fields.Boolean.truthy and .falsy sets, so these are
+# those two sets written out. marshmallow is not a dependency of this
+# client and taking one on to read two frozensets would be a larger
+# change than the drift it would prevent; what keeps these honest is
+# that the server pins its own copy with a test, and that an unknown
+# spelling here is refused rather than guessed at.
+#
+# The case sensitivity is marshmallow's, not an omission: the word
+# forms are accepted in lower case, Capitalised and UPPER CASE, and
+# nothing else -- 'tRuE' is in neither set.
+_API_TRUE = frozenset([
+    '1', 't', 'T', 'true', 'True', 'TRUE', 'y', 'Y', 'yes', 'Yes', 'YES',
+    'on', 'On', 'ON'])
+_API_FALSE = frozenset([
+    '0', 'f', 'F', 'false', 'False', 'FALSE', 'n', 'N', 'no', 'No', 'NO',
+    'off', 'Off', 'OFF'])
+
+# For an error message, in the order a person would try them.
+API_BOOLEAN_HELP = ('true, yes, on, 1, t or y for true, and false, no, off, '
+                    '0, f or n for false -- each also accepted Capitalised '
+                    'or in UPPER CASE')
+
+
+def spec_boolean(value):
+    """Read a key=value spec's boolean the way the API reads it.
+
+    Returns True or False for a spelling the API accepts, and None for
+    anything else, which the caller must refuse rather than resolve. A
+    spelling this client decided for itself is how ``float=yes`` came to
+    mean false while the API, the ansible collection and the published
+    schema all read it as true (issue #401).
+
+    There is one boolean-valued spec key today, a netspec's ``float``.
+    This is where the next one reads its value.
+    """
+    if isinstance(value, bool):
+        return value
+    if value in _API_TRUE:
+        return True
+    if value in _API_FALSE:
+        return False
+    return None
+
+
 def render_optional(d, key):
     """Render d[key] for display, distinguishing absent from empty.
 

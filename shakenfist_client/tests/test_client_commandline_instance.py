@@ -683,3 +683,65 @@ class UploadModeTestCase(testtools.TestCase):
         self.assertEqual(0, result.exit_code, result.output)
         self.assertEqual(0o644, int(mode))
         self.assertNotEqual(str(0o100644), mode)
+
+
+class NetspecFloatTestCase(testtools.TestCase):
+    """The float key in a long form networkspec.
+
+    ``float`` was read with ``s[1] in ['true', 'True']``, so every other
+    spelling the API accepts -- ``yes``, ``on``, ``1``, ``t``, ``y``,
+    ``TRUE`` -- meant false, silently, and the instance came up without a
+    floating IP (issue #401). The parser is shared by ``instance create``
+    and ``instance add-interface``; these drive it through
+    ``add-interface``, which is the one that does nothing else.
+    """
+
+    def _invoke(self, spec):
+        client = mock.Mock()
+        runner = CliRunner()
+        result = runner.invoke(
+            instance_cmd.instance,
+            ['add-interface', 'inst-ref', '-N', spec],
+            obj={'CLIENT': client, 'OUTPUT': 'pretty'},
+            catch_exceptions=False)
+        return result, client
+
+    def _float(self, spelling):
+        result, client = self._invoke(
+            'network_uuid=netuuid,float=%s' % spelling)
+        self.assertEqual(0, result.exit_code, result.output)
+        return client.add_instance_interface.call_args.args[1]['float']
+
+    def test_every_true_spelling_the_api_accepts(self):
+        for spelling in ('true', 'True', 'TRUE', 't', 'T', 'yes', 'Yes',
+                         'YES', 'y', 'Y', 'on', 'On', 'ON', '1'):
+            self.assertIs(
+                True, self._float(spelling),
+                f'float={spelling} did not mean true')
+
+    def test_every_false_spelling_the_api_accepts(self):
+        for spelling in ('false', 'False', 'FALSE', 'f', 'F', 'no', 'No',
+                         'NO', 'n', 'N', 'off', 'Off', 'OFF', '0'):
+            self.assertIs(
+                False, self._float(spelling),
+                f'float={spelling} did not mean false')
+
+    def test_a_spelling_the_api_does_not_accept_is_refused(self):
+        # Not sent on with a guess: the server reads an unknown spelling
+        # with bool(), which makes every non-empty string true, so a typo
+        # would become a floating IP nobody asked for.
+        for spelling in ('maybe', 'tRuE', 'yesplease', ''):
+            result, client = self._invoke(
+                'network_uuid=netuuid,float=%s' % spelling)
+            self.assertEqual(2, result.exit_code, result.output)
+            self.assertIn('is not a boolean', result.output)
+            client.add_instance_interface.assert_not_called()
+
+    def test_other_keys_are_still_passed_through_as_strings(self):
+        result, client = self._invoke(
+            'network_uuid=netuuid,macaddress=00:11:22:33:44:55,float=yes')
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual(
+            {'network_uuid': 'netuuid', 'macaddress': '00:11:22:33:44:55',
+             'float': True},
+            client.add_instance_interface.call_args.args[1])
