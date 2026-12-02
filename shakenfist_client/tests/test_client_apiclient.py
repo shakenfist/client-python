@@ -154,6 +154,47 @@ class ApiClientTestCase(testtools.TestCase):
                 'disk': ['8@cirros']
             })
 
+    def _create_with_video(self, video):
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.create_instance('foo', 1, 2048, ['netuuid1'], ['8@cirros'],
+                               'sshkey', None, video=video)
+        return self.mock_request.call_args.kwargs['data']['video']
+
+    def test_create_instance_coerces_the_videospec_memory(self):
+        # The CLI's --videospec parser splits on commas and equals signs
+        # and so produces a string for every value it reads, including the
+        # invocation the server's consoles.md documents
+        # (model=qxl,memory=65536,vdi=spiceconcurrent). The published
+        # videospec schema declares memory as an integer, and the diskspec's
+        # size has been coerced here for years; this is the half that was
+        # missed (issue #398).
+        video = self._create_with_video({'model': 'qxl', 'memory': '65536'})
+        self.assertEqual({'model': 'qxl', 'memory': 65536}, video)
+        self.assertIsInstance(video['memory'], int)
+
+    def test_create_instance_leaves_an_integer_videospec_memory_alone(self):
+        video = self._create_with_video({'model': 'cirrus', 'memory': 16384})
+        self.assertEqual({'model': 'cirrus', 'memory': 16384}, video)
+
+    def test_create_instance_sends_a_videospec_without_memory_unaltered(self):
+        video = self._create_with_video({'model': 'qxl'})
+        self.assertEqual({'model': 'qxl'}, video)
+
+    def test_create_instance_sends_a_non_numeric_memory_to_the_server(self):
+        # Left for the server to refuse with a 400, which reaches the
+        # terminal as an error message. Coercing it here would raise
+        # ValueError from inside the client, which nothing in
+        # GroupCatchExceptions catches, so a typo would print a traceback.
+        video = self._create_with_video({'model': 'qxl', 'memory': 'lots'})
+        self.assertEqual({'model': 'qxl', 'memory': 'lots'}, video)
+
+    def test_create_instance_does_not_edit_its_caller_s_videospec(self):
+        # Unlike the disk loop, which rewrites the dicts it was handed.
+        video = {'model': 'qxl', 'memory': '65536'}
+        self._create_with_video(video)
+        self.assertEqual({'model': 'qxl', 'memory': '65536'}, video)
+
     def test_snapshot_instance(self):
         client = apiclient.Client(suppress_configuration_lookup=True,
                                   base_url='http://localhost:13000')

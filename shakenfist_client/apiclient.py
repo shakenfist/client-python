@@ -1282,6 +1282,32 @@ class Client:
         still in a transitional state -- see the NOTE there and
         ``docs/transient-capacity-retry.md``.
         """
+        # The videospec's memory is coerced for the reason the diskspec's
+        # size is, and is the half that was missed: the CLI's --videospec
+        # parser produces a string for every value it reads, so the
+        # invocation the server's consoles.md documents sends
+        # "memory": "65536". The server's videospec schema declares memory
+        # as an integer and accepts a numeric string for it, so this is
+        # about what the cluster stores and echoes back -- a videospec
+        # carrying a number rather than a string -- and not about the
+        # request being refused.
+        #
+        # A value which is not a number at all is left exactly as the
+        # caller sent it, for the server to refuse with a 400 that reaches
+        # the terminal as an error message. int() on it here would raise
+        # ValueError from inside the client instead, and InvalidException
+        # is not in GroupCatchExceptions either, so both spellings of a
+        # client side refusal are a traceback today.
+        #
+        # Copied rather than edited in place: the disk loop below rewrites
+        # its caller's dicts, which the tests call out as a precedent
+        # worth not following.
+        if video and 'memory' in video:
+            try:
+                video = dict(video, memory=int(video['memory']))
+            except (TypeError, ValueError):
+                pass
+
         body = {
             # Values all instances care about
             'name': name,
