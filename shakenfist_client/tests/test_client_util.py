@@ -5,6 +5,7 @@ from unittest import mock
 
 import testtools
 
+from shakenfist_client import apiclient
 from shakenfist_client import util
 
 
@@ -288,3 +289,49 @@ class UploadArtifactWithProgressTestCase(testtools.TestCase):
         self.assertEqual(
             'other',
             client.upload_artifact.call_args.kwargs['artifact_type'])
+
+    def test_an_unsupported_type_is_refused_before_anything_is_sent(self):
+        # Client.upload_artifact() checks the capability again when it
+        # builds the body, on the last line of the helper -- which is
+        # after every byte has crossed the network, leaving the caller
+        # with an orphaned upload and nothing they could have done
+        # differently. instance upload hoists its own capability check to
+        # the top of the command for the same reason, and
+        # test_the_warning_precedes_the_upload pins that one.
+        client = mock.Mock()
+        client.create_upload.return_value = {'uuid': 'up-uuid', 'node': 'sf-1'}
+        client.verify_artifact_type.side_effect = apiclient.IncapableException(
+            'no artifact-upload-types here')
+
+        body = b'some artifact bytes'
+        self.assertRaises(
+            apiclient.IncapableException,
+            util.upload_artifact_with_progress_file_like_object,
+            client, 'name', io.BytesIO(body), len(body), None,
+            artifact_type='other')
+
+        client.create_upload.assert_not_called()
+        client.send_upload.assert_not_called()
+        client.upload_artifact.assert_not_called()
+
+    def test_the_refusal_also_precedes_a_read_of_the_file(self):
+        # The path wrapper opens the file and stats it before handing it
+        # on, so the refusal is only early for a caller who passes a
+        # path if it happens before the transfer rather than before the
+        # open -- the open is cheap, the upload is not.
+        client = mock.Mock()
+        client.create_upload.return_value = {'uuid': 'up-uuid', 'node': 'sf-1'}
+        client.verify_artifact_type.side_effect = apiclient.IncapableException(
+            'no artifact-upload-types here')
+
+        with tempfile.NamedTemporaryFile(delete=False) as source:
+            source.write(b'some artifact bytes')
+            name = source.name
+        self.addCleanup(os.unlink, name)
+
+        self.assertRaises(
+            apiclient.IncapableException,
+            util.upload_artifact_with_progress,
+            client, 'name', name, None, artifact_type='other')
+
+        client.send_upload.assert_not_called()

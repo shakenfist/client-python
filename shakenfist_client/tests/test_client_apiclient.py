@@ -195,18 +195,12 @@ class ApiClientTestCase(testtools.TestCase):
         self._create_with_video(video)
         self.assertEqual({'model': 'qxl', 'memory': '65536'}, video)
 
-    def _client(self, capable=True):
-        client = apiclient.Client(suppress_configuration_lookup=True,
-                                  base_url='http://localhost:13000')
-        client.root_html = 'artifact-upload-types' if capable else 'artifact-metadata'
-        return client
-
     def test_upload_artifact_sends_the_artifact_type(self):
         # The parameter was accepted, capability checked, and then left
         # out of the request, so every upload which asked for 'other'
         # created an image instead -- including the server's own CI agent
         # operation tests (issue #430).
-        client = self._client()
+        client = self._client_with('artifact-upload-types')
         client.upload_artifact('name', 'up-uuid', artifact_type='other')
 
         self.mock_request.assert_called_with(
@@ -216,7 +210,7 @@ class ApiClientTestCase(testtools.TestCase):
                   'artifact_type': 'other'})
 
     def test_upload_artifact_defaults_to_image(self):
-        client = self._client()
+        client = self._client_with('artifact-upload-types')
         client.upload_artifact('name', 'up-uuid')
 
         self.assertEqual(
@@ -226,7 +220,7 @@ class ApiClientTestCase(testtools.TestCase):
     def test_blob_artifact_sends_the_artifact_type(self):
         # blob_artifact() did not even accept the parameter, so wrapping
         # an existing blob always made an image.
-        client = self._client()
+        client = self._client_with('artifact-upload-types')
         client.blob_artifact('name', 'blob-uuid', artifact_type='other')
 
         self.mock_request.assert_called_with(
@@ -236,7 +230,7 @@ class ApiClientTestCase(testtools.TestCase):
                   'artifact_type': 'other'})
 
     def test_blob_artifact_defaults_to_image(self):
-        client = self._client()
+        client = self._client_with('artifact-upload-types')
         client.blob_artifact('name', 'blob-uuid')
 
         self.assertEqual(
@@ -249,7 +243,7 @@ class ApiClientTestCase(testtools.TestCase):
         # not declare is a TypeError there rather than an ignored field.
         for call in (lambda c: c.upload_artifact('name', 'up-uuid'),
                      lambda c: c.blob_artifact('name', 'blob-uuid')):
-            client = self._client(capable=False)
+            client = self._client_with('artifact-metadata')
             call(client)
             self.assertNotIn(
                 'artifact_type',
@@ -260,8 +254,19 @@ class ApiClientTestCase(testtools.TestCase):
                                                  artifact_type='other'),
                      lambda c: c.blob_artifact('name', 'blob-uuid',
                                                artifact_type='other')):
-            client = self._client(capable=False)
+            client = self._client_with('artifact-metadata')
             self.assertRaises(apiclient.IncapableException, call, client)
+
+    def test_verify_artifact_type_is_the_early_half_of_the_same_gate(self):
+        # The upload path calls this before the first chunk, because
+        # _artifact_type_body() does not run until the body is built,
+        # which is after the whole file has crossed the network.
+        capable = self._client_with('artifact-upload-types')
+        capable.verify_artifact_type('other')
+        incapable = self._client_with('artifact-metadata')
+        incapable.verify_artifact_type('image')
+        self.assertRaises(apiclient.IncapableException,
+                          incapable.verify_artifact_type, 'other')
 
     def test_snapshot_instance(self):
         client = apiclient.Client(suppress_configuration_lookup=True,
@@ -687,6 +692,41 @@ class ApiClientTestCase(testtools.TestCase):
         self.mock_request.assert_called_with(
             'GET', '/auth/namespaces/testspace/events',
             {'event_type': 'audit', 'limit': 5})
+
+    def test_get_namespace_events_sends_a_limit_of_zero(self):
+        # Zero is a value a caller can mean, and truthiness cannot tell
+        # it from "not asked for". Dropping it was the worst of the
+        # outcomes available: the request became an unlimited query, so a
+        # caller asking for the fewest events got the most. The published
+        # schema puts a floor of 1 under the limit, so the 0 goes out and
+        # the server answers 400 -- an error a caller can see, rather
+        # than a different answer they cannot.
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.root_html = 'namespace-events events-by-type'
+        client.get_namespace_events('testspace', limit=0)
+
+        self.mock_request.assert_called_with(
+            'GET', '/auth/namespaces/testspace/events', {'limit': 0})
+
+    def test_get_namespace_events_sends_an_empty_event_type(self):
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.root_html = 'namespace-events events-by-type'
+        client.get_namespace_events('testspace', event_type='')
+
+        self.mock_request.assert_called_with(
+            'GET', '/auth/namespaces/testspace/events', {'event_type': ''})
+
+    def test_get_namespace_events_checks_the_capability_for_a_zero_limit(self):
+        # The filter gate has to read the arguments the same way the body
+        # does, or a filtered request reaches a server which cannot
+        # filter and is answered with every event instead.
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.root_html = 'namespace-events'
+        self.assertRaises(apiclient.IncapableException,
+                          client.get_namespace_events, 'testspace', limit=0)
 
     def test_get_namespace_events_incapable(self):
         client = apiclient.Client(suppress_configuration_lookup=True,

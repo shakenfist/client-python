@@ -147,7 +147,7 @@ def network_delete(ctx, node=None):
 @node.command(name='events', help='Display events for a node')
 @click.argument('node', type=click.STRING, shell_complete=_get_nodes)
 @click.option('-t', '--type', help='The event type to return')
-@click.option('-l', '--limit', type=int,
+@click.option('-l', '--limit', type=click.IntRange(min=1),
               help='The maximum number of events to return')
 @click.pass_context
 def node_events(ctx, node=None, type=None, limit=None):

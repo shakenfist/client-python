@@ -20,6 +20,19 @@ def instance():
     pass
 
 
+# --networkspec is declared on both instance create and instance
+# add-interface, and both read it with _parse_detailed_netspec(), so the
+# help text is written once. The boolean spellings come from
+# util.API_BOOLEAN_HELP rather than being spelled out again here: the set
+# is the server's, and a second wording of it is a second thing to
+# correct when the server's set changes, which is exactly the drift the
+# shared reader exists to prevent.
+_NETWORKSPEC_HELP = (
+    'A long form "networkspec" definition of a network to attach. Its '
+    'float= value takes any boolean spelling the API accepts (%s), and '
+    'anything else is refused.' % util.API_BOOLEAN_HELP)
+
+
 def _get_instances(ctx, args, incomplete):
     instances = util.get_client(ctx).get_instances()
     choices = [i[key] for key in ['uuid', 'name'] for i in instances]
@@ -340,7 +353,8 @@ def _parse_detailed_netspec(spec):
                 # floating IP nobody asked for.
                 raise click.BadParameter(
                     'float=%s is not a boolean: use %s'
-                    % (s[1], util.API_BOOLEAN_HELP))
+                    % (s[1], util.API_BOOLEAN_HELP),
+                    param_hint='--networkspec')
 
         defn[s[0]] = value
 
@@ -372,10 +386,7 @@ order you specify them being significant.
               shell_complete=util.get_networks,
               help='As for --networkspec, but with implied float of the interface.')
 @click.option('-N', '--networkspec', type=click.STRING, multiple=True,
-              help=('A long form "networkspec" definition of a network to attach. '
-                    'Its float= value takes any boolean spelling the API accepts -- '
-                    'true, yes, on, 1, t, y and the matching false set, each also '
-                    'Capitalised or in UPPER CASE -- and anything else is refused.'))
+              help=_NETWORKSPEC_HELP)
 @click.option('-d', '--disk', type=click.STRING, multiple=True,
               help='A short from definition of a disk to attach.')
 @click.option('-D', '--diskspec', type=click.STRING, multiple=True,
@@ -589,7 +600,7 @@ def instance_delete_all(ctx, confirm=False, namespace=None):
 @instance.command(name='events', help='Display events for an instance')
 @click.argument('instance_ref', type=click.STRING, shell_complete=_get_instances)
 @click.option('-t', '--type', help='The event type to return')
-@click.option('-l', '--limit', type=int,
+@click.option('-l', '--limit', type=click.IntRange(min=1),
               help='The maximum number of events to return')
 @click.pass_context
 def instance_events(ctx, instance_ref=None, type=None, limit=None):
@@ -839,7 +850,17 @@ def instance_snapshot(ctx, instance_ref=None, all=False, device=None, label_name
         print('Created snapshot %s' % snapshot)
 
 
-@instance.command(name='upload', help='Upload a file to an instance')
+@instance.command(name='upload', help=("""
+Upload a file to an instance.
+
+The uploaded file's permissions are preserved. They travel to the server
+as a decimal string: an 0644 file is sent with a mode of 420, which is
+the value `sf-client --json instance show -a` shows on the agent
+operation's chmod command. It is decimal rather than the octal a person
+would write because both readers of a numeric mode on the other side
+parse it with int(), base ten, so '644' would be read as a different
+mode entirely.
+"""))
 @click.argument('instance_ref', type=click.STRING, shell_complete=_get_instances)
 @click.argument('source', type=click.Path(exists=True))
 @click.argument('destination', type=click.Path())
@@ -1004,10 +1025,7 @@ def instance_await(ctx, instance_ref=None):
 @click.option('-f', '--floated', type=click.STRING, shell_complete=util.get_networks,
               help='As for --networkspec, but with implied float of the interface.')
 @click.option('-N', '--networkspec', type=click.STRING,
-              help=('A long form "networkspec" definition of a network to attach. '
-                    'Its float= value takes any boolean spelling the API accepts -- '
-                    'true, yes, on, 1, t, y and the matching false set, each also '
-                    'Capitalised or in UPPER CASE -- and anything else is refused.'))
+              help=_NETWORKSPEC_HELP)
 @click.pass_context
 def instance_add_interface(ctx, instance_ref=None, floated=None, network=None,
                            networkspec=None):

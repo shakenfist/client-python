@@ -86,3 +86,39 @@ class EventsLimitTypeTestCase(testtools.TestCase):
 
             self.assertEqual(2, result.exit_code, f'{name}: {result.output}')
             getattr(client, method).assert_not_called()
+
+    def test_a_limit_of_zero_is_refused_at_the_cli(self):
+        # The value typing the option changed the meaning of. An untyped
+        # option handed the client the string '0', which is truthy, so it
+        # travelled to the cluster; the int 0 is falsy, and the client
+        # dropped it from the body, turning "the fewest events you can
+        # give me" into an unlimited query with nothing said. The
+        # published schema puts a floor of 1 under the limit, so the
+        # option is declared with that floor and the CLI refuses a zero
+        # before a request is made.
+        for name, group, args, method in EVENTS_COMMANDS:
+            result, client = self._invoke(group, args + ['-l', '0'], method)
+
+            self.assertEqual(2, result.exit_code, f'{name}: {result.output}')
+            getattr(client, method).assert_not_called()
+
+    def test_a_negative_limit_is_refused_at_the_cli(self):
+        for name, group, args, method in EVENTS_COMMANDS:
+            result, client = self._invoke(group, args + ['-l', '-5'], method)
+
+            self.assertEqual(2, result.exit_code, f'{name}: {result.output}')
+            getattr(client, method).assert_not_called()
+
+    def test_the_servers_ceiling_is_not_mirrored_at_the_cli(self):
+        # The schema publishes a maximum of 1000 as well as a minimum of
+        # 1, and only the minimum is declared here: a ceiling is server
+        # side policy which a newer server may raise, and a client which
+        # refuses a limit the cluster would have accepted is the worse
+        # failure. The floor is arithmetic and cannot move.
+        for name, group, args, method in EVENTS_COMMANDS:
+            result, client = self._invoke(group, args + ['-l', '5000'], method)
+
+            self.assertEqual(0, result.exit_code, f'{name}: {result.output}')
+            self.assertEqual(
+                5000, getattr(client, method).call_args.kwargs['limit'],
+                f'{name} did not pass a limit above the server ceiling on')

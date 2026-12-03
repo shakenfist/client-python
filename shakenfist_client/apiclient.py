@@ -1162,16 +1162,30 @@ class Client:
 
     # Similarly the event calls are repetitive and handled as a group
     def _get_events(self, object_plural, object_reference, event_type, limit):
-        if event_type or limit:
+        # Both filters are tested with "is not None" rather than for
+        # truthiness, for the reason the agent operation deadlines are:
+        # zero and the empty string are values a caller can mean, and
+        # truthiness cannot tell them from "not asked for". A limit of 0
+        # read as absent is the worst of the three outcomes available --
+        # the request becomes an unlimited query, so a caller who asked
+        # for the fewest events gets the most, and nothing says so. The
+        # published schema puts a floor of 1 under the limit, so this
+        # sends the 0 and lets the server answer 400; the CLI refuses it
+        # before the request with click.IntRange(min=1). The schema's
+        # ceiling of 1000 is deliberately not mirrored there: a floor of
+        # 1 is arithmetic, while a ceiling is a server side policy which
+        # a newer server may raise, and a client which refuses a limit
+        # the cluster would have accepted is the worse failure.
+        if event_type is not None or limit is not None:
             if not self.check_capability('events-by-type'):
                 raise IncapableException(
                     'The API server version you are talking to does not support '
                     'filtering by event type or count.')
 
         body = {}
-        if event_type:
+        if event_type is not None:
             body['event_type'] = event_type
-        if limit:
+        if limit is not None:
             body['limit'] = limit
 
         r = self._request_url(
@@ -1578,6 +1592,32 @@ class Client:
                               })
         return r.json()
 
+    def verify_artifact_type(self, artifact_type):
+        """Refuse an artifact type this server cannot be told about.
+
+        Asking for a type other than image against a server without the
+        capability is a refusal rather than a silent downgrade, which is
+        what the parameter promised and never delivered -- it was
+        accepted, checked, and then left out of the request, so every
+        upload that asked for 'other' created an image (issue #430).
+
+        Public, and separate from _artifact_type_body(), because the
+        refusal has to be reachable before an upload starts. The body is
+        not built until the last line of
+        util.upload_artifact_with_progress_file_like_object(), by which
+        time every byte has crossed the network, and a refusal then
+        leaves the caller with an orphaned upload on the cluster and
+        nothing they could have done differently. instance upload hoists
+        its own capability check to the top of the command for the same
+        reason. The check needs nothing the upload produces, so there is
+        no reason for it to wait.
+        """
+        if artifact_type != 'image' and not self.check_capability(
+                'artifact-upload-types'):
+            raise IncapableException(
+                'The API server version you are talking to does not support '
+                'specifying upload artifact types other than image.')
+
     def _artifact_type_body(self, artifact_type):
         """The artifact_type element of an upload body, if it can be sent.
 
@@ -1589,19 +1629,13 @@ class Client:
         does not declare is a TypeError there rather than a field it
         ignores.
 
-        Asking for a type other than image against such a server is a
-        refusal rather than a silent downgrade, which is what the
-        parameter promised and never delivered -- it was accepted,
-        checked, and then left out of the request, so every upload that
-        asked for 'other' created an image (issue #430).
+        The refusal repeated here is the backstop for a direct apiclient
+        caller which did not go through verify_artifact_type() first.
         """
+        self.verify_artifact_type(artifact_type)
+
         if self.check_capability('artifact-upload-types'):
             return {'artifact_type': artifact_type}
-
-        if artifact_type != 'image':
-            raise IncapableException(
-                'The API server version you are talking to does not support '
-                'specifying upload artifact types other than image.')
 
         return {}
 

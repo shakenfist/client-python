@@ -155,6 +155,18 @@ is not:
   because they are the only callers of `upload_artifact()` in this
   package. Without it the parameter is unreachable from anything but a
   direct `apiclient` call, which is how it came to be dead.
+- The refusal is checked **twice, deliberately**.
+  `verify_artifact_type()` is called at the top of
+  `upload_artifact_with_progress_file_like_object()`, before the first
+  chunk, and `_artifact_type_body()` checks it again when it builds the
+  body -- which happens on that function's last line, after the whole
+  file has crossed the network. Only the early call is any use to a
+  person: a refusal after the transfer leaves them with an orphaned
+  upload and nothing they could have done differently. The late one is
+  the backstop for a direct `apiclient` caller which never passed
+  through the helper. `instance upload` hoists
+  `_warn_if_timing_unsupported()` for the same reason, and pins the
+  ordering with a test, as this does.
 
 ## The Mode on instance upload
 
@@ -185,6 +197,43 @@ A symbolic mode (`u=rw,g=r,o=r`) is the other spelling the server
 accepts, and it is read by the fallback branch in both places. It is
 not used here because it cannot express the setuid, setgid and sticky
 bits that a numeric mode carries exactly.
+
+## Boolean Values in Long Form Specs
+
+`util.spec_boolean()` reads the boolean in a `key=value` spec -- today
+only a netspec's `float=`, read by `_parse_detailed_netspec()` in
+`commandline/instance.py`. It is where the next such key reads its
+value, and the three things about it which look wrong are each
+deliberate:
+
+- **The accepted spellings are written out rather than imported.** They
+  are marshmallow's `fields.Boolean.truthy` and `.falsy` sets, which is
+  what the server reads a declared boolean with
+  (`validation.declared_boolean()`). marshmallow is not a dependency of
+  this client, and taking one on to read two frozensets would be a
+  larger change than the drift it would prevent. What keeps the copy
+  honest is that the server pins its own with a test, and that an
+  unknown spelling here is refused rather than guessed at.
+- **An unknown spelling returns `None`, and the caller refuses it.** It
+  is not passed through for the server to judge, which is what this
+  client does with a malformed videospec `memory`, because the server
+  does *not* judge it: a value outside the declared sets reaches
+  `bool()`, where every non-empty string is true. Forwarding `float=noo`
+  would hand the caller a floating IP they did not ask for, so a typo
+  has to stop at the CLI with a `click.BadParameter`. The same reasoning
+  does not apply to a non-numeric `memory`, which the server's schema
+  refuses with a 400.
+- **Mixed case is refused.** `tRuE` is in neither set. The case
+  sensitivity is marshmallow's -- the word forms are accepted in lower
+  case, Capitalised and UPPER CASE and nothing else -- and folding the
+  case here would accept spellings the cluster does not, which is the
+  bug this replaced in a new direction. `float=yes` meaning false for
+  years (issue #401) came from this client deciding for itself what a
+  boolean looks like.
+
+The spellings a user sees come from `util.API_BOOLEAN_HELP`, which the
+`-N` help on `instance create` and `instance add-interface` is built
+from, so the set is written once.
 
 ## Agent Operation Dependencies
 

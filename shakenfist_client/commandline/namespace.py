@@ -424,7 +424,7 @@ def _show_events(ctx, fetch):
                          'NAMESPACE: The name of the namespace'))
 @click.argument('namespace', type=click.STRING, shell_complete=_get_namespaces)
 @click.option('-t', '--type', help='The event type to return')
-@click.option('-l', '--limit', type=int,
+@click.option('-l', '--limit', type=click.IntRange(min=1),
               help='The maximum number of events to return')
 @click.pass_context
 def namespace_events(ctx, namespace=None, type=None, limit=None):
@@ -676,7 +676,7 @@ def claim_delete(ctx, namespace=None, claim_uuid=None):
 @click.argument('namespace', type=click.STRING, shell_complete=_get_namespaces)
 @click.argument('claim_uuid', type=click.STRING, shell_complete=_get_claims)
 @click.option('-t', '--type', help='The event type to return')
-@click.option('-l', '--limit', type=int,
+@click.option('-l', '--limit', type=click.IntRange(min=1),
               help='The maximum number of events to return')
 @click.pass_context
 def claim_events(ctx, namespace=None, claim_uuid=None, type=None, limit=None):

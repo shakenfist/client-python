@@ -684,6 +684,17 @@ class UploadModeTestCase(testtools.TestCase):
         self.assertEqual(0o644, int(mode))
         self.assertNotEqual(str(0o100644), mode)
 
+    def test_the_command_help_explains_the_decimal_spelling(self):
+        # AGENTS.md names this help as the user-facing home for the
+        # invariant, so it has to actually say it: the spelling is
+        # visible to anyone who looks at the agent operation, and
+        # nothing else a user can reach explains it.
+        result = CliRunner().invoke(
+            instance_cmd.instance, ['upload', '--help'])
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertIn('decimal', result.output)
+        self.assertIn('420', result.output)
+
 
 class NetspecFloatTestCase(testtools.TestCase):
     """The float key in a long form networkspec.
@@ -745,3 +756,56 @@ class NetspecFloatTestCase(testtools.TestCase):
             {'network_uuid': 'netuuid', 'macaddress': '00:11:22:33:44:55',
              'float': True},
             client.add_instance_interface.call_args.args[1])
+
+    def _create(self, spec):
+        # instance create is the other caller of the shared parser, and
+        # it is the route issue #401 was reported through: it builds a
+        # list of netdefs rather than one netdesc, so the value has
+        # further to travel.
+        client = mock.Mock()
+        client.create_instance.return_value = _minimal_instance()
+        client.get_instance_metadata.return_value = {}
+        client.get_instance_interfaces.return_value = []
+        runner = CliRunner()
+        result = runner.invoke(
+            instance_cmd.instance,
+            ['create', 'testinst', '1', '1024', '-d', '8@debian:13',
+             '-N', spec],
+            obj={'CLIENT': client, 'OUTPUT': 'simple'},
+            catch_exceptions=False)
+        return result, client
+
+    def test_instance_create_sends_the_boolean_it_read(self):
+        result, client = self._create('network_uuid=netuuid,float=yes')
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual(
+            [{'network_uuid': 'netuuid', 'float': True}],
+            client.create_instance.call_args.args[3])
+
+    def test_instance_create_refuses_a_spelling_the_api_does_not_accept(self):
+        result, client = self._create('network_uuid=netuuid,float=maybe')
+        self.assertEqual(2, result.exit_code, result.output)
+        self.assertIn('is not a boolean', result.output)
+        client.create_instance.assert_not_called()
+
+    def test_both_networkspec_options_offer_one_set_of_spellings(self):
+        # The help is written once, from util.API_BOOLEAN_HELP, because a
+        # second wording of the server's set is a second thing to correct
+        # when that set changes -- which is the drift the shared reader
+        # exists to prevent.
+        helps = []
+        for command in ('create', 'add-interface'):
+            params = instance_cmd.instance.commands[command].params
+            option = [p for p in params if p.name == 'networkspec'][0]
+            helps.append(option.help)
+
+        self.assertEqual(helps[0], helps[1])
+        for text in helps:
+            self.assertIn(util.API_BOOLEAN_HELP, text)
+
+    def test_the_refusal_names_the_option(self):
+        # Raised without param_hint the message reads "Invalid value:",
+        # which tells someone who passed several -N flags nothing about
+        # which input was refused.
+        result, _ = self._invoke('network_uuid=netuuid,float=maybe')
+        self.assertIn('--networkspec', result.output)

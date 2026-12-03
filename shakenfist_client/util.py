@@ -297,6 +297,13 @@ def upload_artifact_with_progress(client, name, source, source_url,
 def upload_artifact_with_progress_file_like_object(
         client, name, source_file_object, size, source_url, namespace=None,
         shared=False, artifact_type='image'):
+    # Refuse an artifact type this cluster cannot be told about before a
+    # byte is transferred. Client.upload_artifact() checks it again on
+    # the last line of this function, which is far too late to be of any
+    # use to the caller: the file has crossed the network by then and the
+    # upload it created is orphaned.
+    client.verify_artifact_type(artifact_type)
+
     # We do not use send_upload_file because we want to hook in our own
     # progress bar.
     buffer_size = 4096
