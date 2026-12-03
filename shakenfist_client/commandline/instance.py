@@ -3,6 +3,7 @@ import datetime
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,19 @@ from shakenfist_client import util
 @click.group(help='Instance commands')
 def instance():
     pass
+
+
+# --networkspec is declared on both instance create and instance
+# add-interface, and both read it with _parse_detailed_netspec(), so the
+# help text is written once. The boolean spellings come from
+# util.API_BOOLEAN_HELP rather than being spelled out again here: the set
+# is the server's, and a second wording of it is a second thing to
+# correct when the server's set changes, which is exactly the drift the
+# shared reader exists to prevent.
+_NETWORKSPEC_HELP = (
+    'A long form "networkspec" definition of a network to attach. Its '
+    'float= value takes any boolean spelling the API accepts (%s), and '
+    'anything else is refused.' % util.API_BOOLEAN_HELP)
 
 
 def _get_instances(ctx, args, incomplete):
@@ -324,7 +338,23 @@ def _parse_detailed_netspec(spec):
 
         value = s[1]
         if s[0] == 'float':
-            value = s[1] in ['true', 'True']
+            # Read the way the API reads it, not with a list of the two
+            # spellings this client happened to think of. float=yes,
+            # float=1, float=on and float=TRUE all mean true to the
+            # server, to the published schema and to the ansible
+            # collection, and each of them silently meant false here, so
+            # the instance came up without a floating IP and nothing said
+            # why (issue #401).
+            value = util.spec_boolean(s[1])
+            if value is None:
+                # Refused rather than guessed at. The server reads an
+                # unknown spelling as bool(), which makes every non-empty
+                # string true, so sending it on would turn a typo into a
+                # floating IP nobody asked for.
+                raise click.BadParameter(
+                    'float=%s is not a boolean: use %s'
+                    % (s[1], util.API_BOOLEAN_HELP),
+                    param_hint='--networkspec')
 
         defn[s[0]] = value
 
@@ -356,7 +386,7 @@ order you specify them being significant.
               shell_complete=util.get_networks,
               help='As for --networkspec, but with implied float of the interface.')
 @click.option('-N', '--networkspec', type=click.STRING, multiple=True,
-              help='A long form "networkspec" definition of a network to attach.')
+              help=_NETWORKSPEC_HELP)
 @click.option('-d', '--disk', type=click.STRING, multiple=True,
               help='A short from definition of a disk to attach.')
 @click.option('-D', '--diskspec', type=click.STRING, multiple=True,
@@ -570,7 +600,8 @@ def instance_delete_all(ctx, confirm=False, namespace=None):
 @instance.command(name='events', help='Display events for an instance')
 @click.argument('instance_ref', type=click.STRING, shell_complete=_get_instances)
 @click.option('-t', '--type', help='The event type to return')
-@click.option('-l', '--limit', help='The maximum number of events to return')
+@click.option('-l', '--limit', type=click.IntRange(min=1),
+              help='The maximum number of events to return')
 @click.pass_context
 def instance_events(ctx, instance_ref=None, type=None, limit=None):
     events = ctx.obj['CLIENT'].get_instance_events(instance_ref, event_type=type, limit=limit)
@@ -819,7 +850,17 @@ def instance_snapshot(ctx, instance_ref=None, all=False, device=None, label_name
         print('Created snapshot %s' % snapshot)
 
 
-@instance.command(name='upload', help='Upload a file to an instance')
+@instance.command(name='upload', help=("""
+Upload a file to an instance.
+
+The uploaded file's permissions are preserved. They travel to the server
+as a decimal string: an 0644 file is sent with a mode of 420, which is
+the value `sf-client --json instance show -a` shows on the agent
+operation's chmod command. It is decimal rather than the octal a person
+would write because both readers of a numeric mode on the other side
+parse it with int(), base ten, so '644' would be read as a different
+mode entirely.
+"""))
 @click.argument('instance_ref', type=click.STRING, shell_complete=_get_instances)
 @click.argument('source', type=click.Path(exists=True))
 @click.argument('destination', type=click.Path())
@@ -860,9 +901,22 @@ def instance_upload(ctx, instance_ref=None, source=None, destination=None,
             'upload-to-%s' % instance_ref, blob['uuid'], source_url=None)
     print('Created artifact %s' % artifact['uuid'])
 
+    # The mode goes on the wire as a decimal string, which looks wrong
+    # twice over and is not. It has to be a *string* because the server
+    # declares mode as one and schema enforcement refuses an integer
+    # before the handler runs (issue #428). It has to be *decimal*
+    # because both readers parse a numeric mode with int(), base ten --
+    # external_api/instance.py validates with int(mode) and the
+    # sidechannel's ChmodCommand converts with int(cmd['mode']) before
+    # handing the result to symbolicmode.chmod() -- so the octal
+    # spelling a human would write, '644', is read as decimal 644, which
+    # is 0o1204, and sets permissions nobody asked for. S_IMODE also
+    # drops the file type bits that st_mode carries and chmod only ever
+    # ignored.
     st = os.stat(source)
     ctx.obj['CLIENT'].instance_put_blob(
-            instance_ref, artifact['blob_uuid'], destination, st.st_mode,
+            instance_ref, artifact['blob_uuid'], destination,
+            str(stat.S_IMODE(st.st_mode)),
             deadline_seconds=deadline, progress_timeout_seconds=progress_timeout)
 
 
@@ -971,7 +1025,7 @@ def instance_await(ctx, instance_ref=None):
 @click.option('-f', '--floated', type=click.STRING, shell_complete=util.get_networks,
               help='As for --networkspec, but with implied float of the interface.')
 @click.option('-N', '--networkspec', type=click.STRING,
-              help='A long form "networkspec" definition of a network to attach.')
+              help=_NETWORKSPEC_HELP)
 @click.pass_context
 def instance_add_interface(ctx, instance_ref=None, floated=None, network=None,
                            networkspec=None):

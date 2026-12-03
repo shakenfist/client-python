@@ -652,14 +652,14 @@ class NamespaceEventsCommandTestCase(testtools.TestCase):
 
         self.assertEqual(0, result.exit_code)
         client.get_namespace_events.assert_called_with(
-            'testspace', event_type='audit', limit='5')
+            'testspace', event_type='audit', limit=5)
 
     def test_claim_events_passes_filters(self):
         result, client = self._invoke(['claim', 'events', 'testspace', 'a-claim', '-l', '5'])
 
         self.assertEqual(0, result.exit_code)
         client.get_namespace_claim_events.assert_called_with(
-            'testspace', 'a-claim', event_type=None, limit='5')
+            'testspace', 'a-claim', event_type=None, limit=5)
 
     def test_pretty(self):
         for args in (['events', 'testspace'], ['claim', 'events', 'testspace', 'a-claim']):

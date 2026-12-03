@@ -62,6 +62,9 @@ about to change before changing it:
 | Namespace capacity claims | field-mask body, duration not timestamp, separate state columns, 503 | `docs/namespace-claims.md` |
 | Node and cluster capacity views | the binding marker copies the server's arithmetic, four separate ledger columns, `n/a` versus `-` | `docs/cluster-capacity.md` |
 | Agent operation deadlines | three budgets kept apart, `is not None` rather than truthiness, one poller | `--help` on `instance execute` / `upload` / `download` |
+| Artifact uploads (`apiclient.py`, `util.py`) | `artifact_type` is gated on the capability because an undeclared body key is a server side TypeError | docstring on `_artifact_type_body()` |
+| The mode on `instance upload` (`commandline/instance.py`) | a decimal string, not the integer it was and not the octal a reader expects | `--help` on `instance upload` |
+| Booleans in long form specs (`util.py`) | one shared reader keyed on the server's spellings, an unknown one refused rather than forwarded, case sensitivity kept | `--help` on `instance create` / `add-interface` |
 | Agent operation dependencies | `depends_on` versus `runs_after`, a gate that raises, `await_seconds=0` as the submission idiom | docstrings on `agent_dependency()` and `await_agent_chain()` |
 | Transient capacity retry | the body marker is the whole gate, two non-redundant bounds | `docs/transient-capacity-retry.md` |
 | Human login and the credential cache | modes from the constants applied before the first write, whole-token capability match, where the cache sits in precedence | `docs/human-login.md` |

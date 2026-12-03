@@ -154,6 +154,120 @@ class ApiClientTestCase(testtools.TestCase):
                 'disk': ['8@cirros']
             })
 
+    def _create_with_video(self, video):
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.create_instance('foo', 1, 2048, ['netuuid1'], ['8@cirros'],
+                               'sshkey', None, video=video)
+        return self.mock_request.call_args.kwargs['data']['video']
+
+    def test_create_instance_coerces_the_videospec_memory(self):
+        # The CLI's --videospec parser splits on commas and equals signs
+        # and so produces a string for every value it reads, including the
+        # invocation the server's consoles.md documents
+        # (model=qxl,memory=65536,vdi=spiceconcurrent). The published
+        # videospec schema declares memory as an integer, and the diskspec's
+        # size has been coerced here for years; this is the half that was
+        # missed (issue #398).
+        video = self._create_with_video({'model': 'qxl', 'memory': '65536'})
+        self.assertEqual({'model': 'qxl', 'memory': 65536}, video)
+        self.assertIsInstance(video['memory'], int)
+
+    def test_create_instance_leaves_an_integer_videospec_memory_alone(self):
+        video = self._create_with_video({'model': 'cirrus', 'memory': 16384})
+        self.assertEqual({'model': 'cirrus', 'memory': 16384}, video)
+
+    def test_create_instance_sends_a_videospec_without_memory_unaltered(self):
+        video = self._create_with_video({'model': 'qxl'})
+        self.assertEqual({'model': 'qxl'}, video)
+
+    def test_create_instance_sends_a_non_numeric_memory_to_the_server(self):
+        # Left for the server to refuse with a 400, which reaches the
+        # terminal as an error message. Coercing it here would raise
+        # ValueError from inside the client, which nothing in
+        # GroupCatchExceptions catches, so a typo would print a traceback.
+        video = self._create_with_video({'model': 'qxl', 'memory': 'lots'})
+        self.assertEqual({'model': 'qxl', 'memory': 'lots'}, video)
+
+    def test_create_instance_does_not_edit_its_caller_s_videospec(self):
+        # Unlike the disk loop, which rewrites the dicts it was handed.
+        video = {'model': 'qxl', 'memory': '65536'}
+        self._create_with_video(video)
+        self.assertEqual({'model': 'qxl', 'memory': '65536'}, video)
+
+    def test_upload_artifact_sends_the_artifact_type(self):
+        # The parameter was accepted, capability checked, and then left
+        # out of the request, so every upload which asked for 'other'
+        # created an image instead -- including the server's own CI agent
+        # operation tests (issue #430).
+        client = self._client_with('artifact-upload-types')
+        client.upload_artifact('name', 'up-uuid', artifact_type='other')
+
+        self.mock_request.assert_called_with(
+            'POST', '/artifacts/upload/name',
+            data={'upload_uuid': 'up-uuid', 'source_url': None,
+                  'shared': False, 'namespace': None,
+                  'artifact_type': 'other'})
+
+    def test_upload_artifact_defaults_to_image(self):
+        client = self._client_with('artifact-upload-types')
+        client.upload_artifact('name', 'up-uuid')
+
+        self.assertEqual(
+            'image',
+            self.mock_request.call_args.kwargs['data']['artifact_type'])
+
+    def test_blob_artifact_sends_the_artifact_type(self):
+        # blob_artifact() did not even accept the parameter, so wrapping
+        # an existing blob always made an image.
+        client = self._client_with('artifact-upload-types')
+        client.blob_artifact('name', 'blob-uuid', artifact_type='other')
+
+        self.mock_request.assert_called_with(
+            'POST', '/artifacts/upload/name',
+            data={'blob_uuid': 'blob-uuid', 'source_url': None,
+                  'shared': False, 'namespace': None,
+                  'artifact_type': 'other'})
+
+    def test_blob_artifact_defaults_to_image(self):
+        client = self._client_with('artifact-upload-types')
+        client.blob_artifact('name', 'blob-uuid')
+
+        self.assertEqual(
+            'image',
+            self.mock_request.call_args.kwargs['data']['artifact_type'])
+
+    def test_an_incapable_server_is_sent_no_artifact_type(self):
+        # Not merely polite: a request body merges into the handler's
+        # keyword arguments on the server side, so a key a server does
+        # not declare is a TypeError there rather than an ignored field.
+        for call in (lambda c: c.upload_artifact('name', 'up-uuid'),
+                     lambda c: c.blob_artifact('name', 'blob-uuid')):
+            client = self._client_with('artifact-metadata')
+            call(client)
+            self.assertNotIn(
+                'artifact_type',
+                self.mock_request.call_args.kwargs['data'])
+
+    def test_an_incapable_server_refuses_a_type_other_than_image(self):
+        for call in (lambda c: c.upload_artifact('name', 'up-uuid',
+                                                 artifact_type='other'),
+                     lambda c: c.blob_artifact('name', 'blob-uuid',
+                                               artifact_type='other')):
+            client = self._client_with('artifact-metadata')
+            self.assertRaises(apiclient.IncapableException, call, client)
+
+    def test_verify_artifact_type_is_the_early_half_of_the_same_gate(self):
+        # The upload path calls this before the first chunk, because
+        # _artifact_type_body() does not run until the body is built,
+        # which is after the whole file has crossed the network.
+        capable = self._client_with('artifact-upload-types')
+        capable.verify_artifact_type('other')
+        incapable = self._client_with('artifact-metadata')
+        incapable.verify_artifact_type('image')
+        self.assertRaises(apiclient.IncapableException,
+                          incapable.verify_artifact_type, 'other')
+
     def test_snapshot_instance(self):
         client = apiclient.Client(suppress_configuration_lookup=True,
                                   base_url='http://localhost:13000')
@@ -578,6 +692,41 @@ class ApiClientTestCase(testtools.TestCase):
         self.mock_request.assert_called_with(
             'GET', '/auth/namespaces/testspace/events',
             {'event_type': 'audit', 'limit': 5})
+
+    def test_get_namespace_events_sends_a_limit_of_zero(self):
+        # Zero is a value a caller can mean, and truthiness cannot tell
+        # it from "not asked for". Dropping it was the worst of the
+        # outcomes available: the request became an unlimited query, so a
+        # caller asking for the fewest events got the most. The published
+        # schema puts a floor of 1 under the limit, so the 0 goes out and
+        # the server answers 400 -- an error a caller can see, rather
+        # than a different answer they cannot.
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.root_html = 'namespace-events events-by-type'
+        client.get_namespace_events('testspace', limit=0)
+
+        self.mock_request.assert_called_with(
+            'GET', '/auth/namespaces/testspace/events', {'limit': 0})
+
+    def test_get_namespace_events_sends_an_empty_event_type(self):
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.root_html = 'namespace-events events-by-type'
+        client.get_namespace_events('testspace', event_type='')
+
+        self.mock_request.assert_called_with(
+            'GET', '/auth/namespaces/testspace/events', {'event_type': ''})
+
+    def test_get_namespace_events_checks_the_capability_for_a_zero_limit(self):
+        # The filter gate has to read the arguments the same way the body
+        # does, or a filtered request reaches a server which cannot
+        # filter and is answered with every event instead.
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.root_html = 'namespace-events'
+        self.assertRaises(apiclient.IncapableException,
+                          client.get_namespace_events, 'testspace', limit=0)
 
     def test_get_namespace_events_incapable(self):
         client = apiclient.Client(suppress_configuration_lookup=True,

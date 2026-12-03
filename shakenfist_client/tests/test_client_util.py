@@ -1,5 +1,11 @@
+import io
+import os
+import tempfile
+from unittest import mock
+
 import testtools
 
+from shakenfist_client import apiclient
 from shakenfist_client import util
 
 
@@ -198,3 +204,134 @@ class FieldTestCase(testtools.TestCase):
         self.assertIs(util.field, namespace._field)
         self.assertIs(util.field, auth._field)
         self.assertIs(util.printable, auth._printable)
+
+
+class SpecBooleanTestCase(testtools.TestCase):
+    """util.spec_boolean() reads a boolean the way the API does.
+
+    The sets are marshmallow's, because the server reads a caller's
+    boolean with validation.declared_boolean(), which is keyed on
+    fields.Boolean.truthy and .falsy. An unknown spelling comes back as
+    None so the caller can refuse it rather than resolve it (issue #401).
+    """
+
+    def test_true_spellings(self):
+        for value in ('1', 't', 'T', 'true', 'True', 'TRUE', 'y', 'Y',
+                      'yes', 'Yes', 'YES', 'on', 'On', 'ON'):
+            self.assertIs(True, util.spec_boolean(value), value)
+
+    def test_false_spellings(self):
+        for value in ('0', 'f', 'F', 'false', 'False', 'FALSE', 'n', 'N',
+                      'no', 'No', 'NO', 'off', 'Off', 'OFF'):
+            self.assertIs(False, util.spec_boolean(value), value)
+
+    def test_unknown_spellings_are_none(self):
+        # Including the mixed case marshmallow itself does not accept, so
+        # this client and the cluster refuse the same set.
+        for value in ('maybe', 'tRuE', 'FaLsE', '', '2', 'oui', None):
+            self.assertIsNone(util.spec_boolean(value), value)
+
+    def test_a_real_boolean_passes_through(self):
+        self.assertIs(True, util.spec_boolean(True))
+        self.assertIs(False, util.spec_boolean(False))
+
+
+class UploadArtifactWithProgressTestCase(testtools.TestCase):
+    """The upload helpers are the only callers of upload_artifact().
+
+    Without artifact_type carried through them, the parameter is
+    unreachable from anything but a direct apiclient call, which is how
+    it came to be dead in the first place (issue #430).
+    """
+
+    def _upload(self, **kwargs):
+        client = mock.Mock()
+        client.create_upload.return_value = {'uuid': 'up-uuid', 'node': 'sf-1'}
+        sent = []
+
+        def send_upload(upload_uuid, data):
+            sent.append(data)
+            return sum(len(d) for d in sent)
+
+        client.send_upload.side_effect = send_upload
+        body = b'some artifact bytes'
+        util.upload_artifact_with_progress_file_like_object(
+            client, 'name', io.BytesIO(body), len(body), None, **kwargs)
+        return client.upload_artifact.call_args.kwargs
+
+    def test_artifact_type_reaches_the_client(self):
+        self.assertEqual('other', self._upload(artifact_type='other')['artifact_type'])
+
+    def test_artifact_type_defaults_to_image(self):
+        self.assertEqual('image', self._upload()['artifact_type'])
+
+    def test_artifact_type_reaches_the_client_from_a_path(self):
+        # The path wrapper is the one the CLI calls; it has its own
+        # keyword list, so carrying the type through only the file like
+        # object helper would leave the CLI's route unable to name one.
+        client = mock.Mock()
+        client.create_upload.return_value = {'uuid': 'up-uuid', 'node': 'sf-1'}
+        sent = []
+
+        def send_upload(upload_uuid, data):
+            sent.append(data)
+            return sum(len(d) for d in sent)
+
+        client.send_upload.side_effect = send_upload
+        with tempfile.NamedTemporaryFile(delete=False) as source:
+            source.write(b'some artifact bytes')
+            name = source.name
+        self.addCleanup(os.unlink, name)
+
+        util.upload_artifact_with_progress(
+            client, 'name', name, None, artifact_type='other')
+
+        self.assertEqual(
+            'other',
+            client.upload_artifact.call_args.kwargs['artifact_type'])
+
+    def test_an_unsupported_type_is_refused_before_anything_is_sent(self):
+        # Client.upload_artifact() checks the capability again when it
+        # builds the body, on the last line of the helper -- which is
+        # after every byte has crossed the network, leaving the caller
+        # with an orphaned upload and nothing they could have done
+        # differently. instance upload hoists its own capability check to
+        # the top of the command for the same reason, and
+        # test_the_warning_precedes_the_upload pins that one.
+        client = mock.Mock()
+        client.create_upload.return_value = {'uuid': 'up-uuid', 'node': 'sf-1'}
+        client.verify_artifact_type.side_effect = apiclient.IncapableException(
+            'no artifact-upload-types here')
+
+        body = b'some artifact bytes'
+        self.assertRaises(
+            apiclient.IncapableException,
+            util.upload_artifact_with_progress_file_like_object,
+            client, 'name', io.BytesIO(body), len(body), None,
+            artifact_type='other')
+
+        client.create_upload.assert_not_called()
+        client.send_upload.assert_not_called()
+        client.upload_artifact.assert_not_called()
+
+    def test_the_refusal_also_precedes_a_read_of_the_file(self):
+        # The path wrapper opens the file and stats it before handing it
+        # on, so the refusal is only early for a caller who passes a
+        # path if it happens before the transfer rather than before the
+        # open -- the open is cheap, the upload is not.
+        client = mock.Mock()
+        client.create_upload.return_value = {'uuid': 'up-uuid', 'node': 'sf-1'}
+        client.verify_artifact_type.side_effect = apiclient.IncapableException(
+            'no artifact-upload-types here')
+
+        with tempfile.NamedTemporaryFile(delete=False) as source:
+            source.write(b'some artifact bytes')
+            name = source.name
+        self.addCleanup(os.unlink, name)
+
+        self.assertRaises(
+            apiclient.IncapableException,
+            util.upload_artifact_with_progress,
+            client, 'name', name, None, artifact_type='other')
+
+        client.send_upload.assert_not_called()
