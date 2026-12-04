@@ -123,6 +123,16 @@ targets and are not:
   own remaining budget and then catch `AgentOperationFailed` to enrich it
   with console data; they do not re-poll. A loop below that call would be
   an already expired copy of the one inside it.
+- Collecting a completed operation's answer -- waiting for its results to
+  be written, and for a blob holding them to reach `created` -- runs on
+  `AGENTOP_RESULT_COLLECTION_TIMEOUT` and not on what is left of the
+  caller's `timeout`. The caller's budget bounds the guest doing the
+  work; once the operation is complete the guest has finished and what
+  remains is the cluster writing the answer down, so an operation which
+  completed with a tenth of a second to spare must not be reported as
+  one which produced nothing. Both waits raise `AgentAwaitTimeout`
+  rather than returning, including the blob wait, which used to read the
+  blob whether or not it had been created.
 
 The capability gate (`agentoperation-deadlines`) fails closed: against a
 server which does not advertise it the client sends nothing. The CLI
