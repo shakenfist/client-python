@@ -3722,7 +3722,8 @@ class AgentOperationAwaitTestCase(testtools.TestCase):
             client.await_agent_fetch('notreallyauuid', '/tmp/f', timeout=42)
 
         instance_get.assert_called_with(
-            'notreallyauuid', '/tmp/f', deadline_seconds=42, await_seconds=42)
+            'notreallyauuid', '/tmp/f', deadline_seconds=42,
+            progress_timeout_seconds=None, await_seconds=42)
 
     def test_await_agent_fetch_slow_operation_still_reaches_results(self):
         # Every loop in this method must share the same `timeout`
@@ -4076,6 +4077,85 @@ class AgentOperationDeadlineTestCase(testtools.TestCase):
         sent = self._sent_data()
         self.assertEqual(0, sent['progress_timeout_seconds'])
         self.assertNotIn('deadline_seconds', sent)
+
+
+class AgentFetchProgressTimeoutTestCase(testtools.TestCase):
+    """await_agent_fetch() must be able to name a progress timeout.
+
+    client-python#388: the helper passed instance_get() a deadline and an
+    await budget but never a progress timeout, and exposed no way for a
+    caller to supply one. Every fetch was therefore pinned to the
+    server's default of 30 seconds, however generous a wall clock budget
+    the caller asked for -- so a large transfer whose guest took longer
+    than that to produce its first chunk expired, and the caller who
+    asked for ten minutes had been given no way to say so.
+
+    These assert against the request body rather than against the
+    helper's arguments, because the point of the parameter is that the
+    value reaches the server.
+    """
+
+    def setUp(self):
+        super().setUp()
+
+        self.request_url = mock.patch(
+            'shakenfist_client.apiclient.Client._request_url')
+        self.mock_request = self.request_url.start()
+        self.addCleanup(self.request_url.stop)
+        self.mock_request.return_value.json.return_value = {
+            'uuid': 'op1', 'state': 'complete',
+            'results': {'0': {'content_blob': 'blob1'}}}
+
+        self.capabilities = mock.patch(
+            'shakenfist_client.apiclient.Client._collect_capabilities')
+        self.capabilities.start()
+        self.addCleanup(self.capabilities.stop)
+
+        self.sleep = mock.patch('time.sleep')
+        self.sleep.start()
+        self.addCleanup(self.sleep.stop)
+
+    def _client(self):
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.root_html = 'instance-get agentoperation-deadlines'
+        return client
+
+    def _fetch(self, **kwargs):
+        client = self._client()
+        with mock.patch.object(client, 'await_agent_ready'), \
+                mock.patch.object(client, 'get_blob',
+                                  return_value={'state': 'created'}), \
+                mock.patch.object(client, 'get_blob_data',
+                                  return_value=[b'content']):
+            data = client.await_agent_fetch('inst1', '/path', **kwargs)
+
+        return data, self.mock_request.call_args.kwargs['data']
+
+    def test_a_progress_timeout_reaches_the_server(self):
+        data, sent = self._fetch(timeout=600, progress_timeout_seconds=300)
+
+        self.assertEqual('content', data)
+        self.assertEqual(300, sent['progress_timeout_seconds'])
+
+    def test_a_zero_progress_timeout_is_not_dropped(self):
+        # Zero disables the progress check on the server, which is a
+        # different answer from omitting the key, and is the one a caller
+        # with a known-slow transfer actually wants. Tested here as well
+        # as on instance_get() because a helper which forwarded the value
+        # with `if progress_timeout_seconds:` would pass the test above
+        # and silently drop this.
+        _data, sent = self._fetch(timeout=600, progress_timeout_seconds=0)
+
+        self.assertEqual(0, sent['progress_timeout_seconds'])
+
+    def test_an_omitted_progress_timeout_sends_nothing(self):
+        # An absent key means "the server's own default applies", which
+        # is the right request for a caller who did not ask.
+        _data, sent = self._fetch(timeout=600)
+
+        self.assertNotIn('progress_timeout_seconds', sent)
+        self.assertIn('deadline_seconds', sent)
 
 
 class APIExceptionTestCase(testtools.TestCase):

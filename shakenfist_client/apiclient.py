@@ -3243,7 +3243,25 @@ class Client:
 
         return exit_code, data
 
-    def await_agent_fetch(self, instance_uuid, path, timeout=120):
+    def await_agent_fetch(self, instance_uuid, path, timeout=120,
+                          progress_timeout_seconds=None):
+        """Fetch a file from inside an instance, waiting for the result.
+
+        ``timeout`` is this client's own wall clock budget for the whole
+        call. ``progress_timeout_seconds`` is a different budget, and the
+        server's rather than ours: how long the operation may make no
+        progress before the executor considers it stalled. Omit it for
+        the server's default, which is 30 seconds; pass 0 to disable the
+        check entirely.
+
+        The two are separate because a large transfer can legitimately
+        exceed the progress default without being stalled: the guest
+        stats the file in milliseconds and then spends longer than the
+        default producing its first chunk, so the operation expires
+        however generous a wall clock budget the caller asked for. Before
+        this parameter existed a caller had to reach past this helper to
+        instance_get() to say so (client-python#388).
+        """
         start_time = time.time()
         self.await_agent_ready(instance_uuid, timeout=timeout)
 
@@ -3254,6 +3272,7 @@ class Client:
         try:
             op = self.instance_get(
                 instance_uuid, path, deadline_seconds=remaining,
+                progress_timeout_seconds=progress_timeout_seconds,
                 await_seconds=remaining)
         except AgentOperationFailed as e:
             raise self._enriched_agent_failure(

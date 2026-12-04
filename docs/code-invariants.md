@@ -112,6 +112,12 @@ targets and are not:
   budget would otherwise produce. The server reads `0` as "no such
   budget at all", so an operation nobody is left waiting for would run
   on under the server's own default instead of being reaped.
+- `await_agent_fetch()` carries a caller's `progress_timeout_seconds`
+  through to the server and `await_agent_command()` has no such
+  parameter. That asymmetry is the server's: `agent/get` is progress
+  capable and `agent/execute` is not, so the server stores `0.0` for an
+  execute operation's progress timeout and `instance_execute()` raises
+  `TypeError` rather than accept one.
 - `_await_agentop()` is the only place which polls an agent operation's
   state. `await_agent_command()` and `await_agent_fetch()` hand it their
   own remaining budget and then catch `AgentOperationFailed` to enrich it
