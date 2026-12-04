@@ -62,7 +62,13 @@ object's view every `interval` seconds (default 1) until
   one check, if the object is pending.
 - It raises `TimeoutException` if the object is still pending when the
   timeout elapses, and `ResourceNotFoundException` if the object is
-  deleted while it waits.
+  deleted while it waits. That refusal comes from the view's `state`
+  rather than from a 404: a lookup by UUID does not filter on state, so
+  the server answers 200 with `state: deleted` and no pending
+  operations until the cleaner hard deletes the object an hour later.
+  An object in `delete-wait` is not gone -- its teardown may be the
+  work you are waiting out -- so that state comes back as a view like
+  any other.
 - It needs the `object-pending-operations` capability, and raises
   `IncapableException` without it, or if a view does not report the
   field at all.

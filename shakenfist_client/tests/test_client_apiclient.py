@@ -1443,6 +1443,79 @@ class ApiClientTestCase(testtools.TestCase):
                 timeout=60)
         self.assertEqual(2, self.mock_request.call_count)
 
+    def test_await_no_pending_operations_deleted_view_raises(self):
+        # The case the 404 test above cannot reach, and the one which
+        # actually happens (client-python#439). A lookup by UUID does not
+        # filter on state, so the server answers 200 with
+        # state: deleted and has_pending_operations: false until the
+        # cleaner hard deletes the object an hour later. Trusting the
+        # status code therefore reported an object which no longer exists
+        # as one which settled -- against the docstring, against
+        # docs/object-operations.md, and against the server's own
+        # functional CI helper, whose ResourceNotFoundException branch
+        # could never fire for a UUID.
+        for state in ('deleted', 'hard-deleted'):
+            self.mock_request.reset_mock()
+            self.mock_request.side_effect = None
+            self.mock_request.return_value = mock.Mock(
+                **{'json.return_value': {
+                    'uuid': 'i', 'state': state,
+                    'has_pending_operations': False}})
+            client = self._client_with('object-pending-operations')
+
+            e = self.assertRaises(
+                apiclient.ResourceNotFoundException,
+                client.await_no_pending_operations, 'instance', 'i',
+                timeout=60)
+
+            self.assertEqual(404, e.status_code)
+            self.assertIn('instance i was %s' % state, e.text)
+
+    def test_await_no_pending_operations_delete_wait_is_still_pending(self):
+        # delete-wait is not gone. The object is still a live row whose
+        # teardown is the very work a caller may be waiting out, so it
+        # must come back as a view rather than as a refusal -- otherwise
+        # "wait for this delete to finish" would raise on the state it
+        # was asked to wait through.
+        view = {'uuid': 'i', 'state': 'delete-wait',
+                'has_pending_operations': False}
+        self.mock_request.return_value = mock.Mock(
+            **{'json.return_value': view})
+        client = self._client_with('object-pending-operations')
+
+        self.assertEqual(
+            view,
+            client.await_no_pending_operations('instance', 'i', timeout=60))
+
+    def test_await_no_pending_operations_no_wait_deleted_view_raises(self):
+        # A negative timeout returns the current view without waiting,
+        # and that shortcut must refuse a deleted object too: it reads
+        # the same view through the same fetch().
+        self.mock_request.return_value = mock.Mock(
+            **{'json.return_value': {'uuid': 'i', 'state': 'deleted',
+                                     'has_pending_operations': False}})
+        client = self._client_with('object-pending-operations')
+        client.async_strategy = apiclient.ASYNC_CONTINUE
+
+        self.assertRaises(
+            apiclient.ResourceNotFoundException,
+            client.await_no_pending_operations, 'instance', 'i')
+
+    def test_await_no_pending_operations_a_live_object_has_no_state_check(self):
+        # A view in an ordinary state is returned as it always was. This
+        # is here because the obvious spelling of the fix -- refusing any
+        # view whose state is not 'created' -- would break every caller
+        # waiting on an object which is still being built.
+        view = {'uuid': 'i', 'state': 'creating',
+                'has_pending_operations': False}
+        self.mock_request.return_value = mock.Mock(
+            **{'json.return_value': view})
+        client = self._client_with('object-pending-operations')
+
+        self.assertEqual(
+            view,
+            client.await_no_pending_operations('instance', 'i', timeout=60))
+
     def test_await_no_pending_operations_zero_timeout(self):
         # A zero timeout checks once and raises if the object is pending.
         self.mock_request.side_effect = [

@@ -241,6 +241,22 @@ def _is_error_state(state):
 TERMINAL_AGENT_OPERATION_STATES = frozenset({'complete', 'error', 'expired', 'abort', 'deleted'})
 
 
+# The object states which mean the object a caller is waiting on is
+# gone. A lookup by UUID does not filter on state -- the server's
+# from_db_by_ref goes straight to from_db, and GET /instances/<uuid>
+# answers 200 with the view whatever state it is in -- so a deleted
+# object comes back carrying has_pending_operations: false until the
+# cleaner hard deletes it, CLEANER_DELAY (an hour by default) later. A
+# 404 only arrives for a lookup by name, or after that hard delete, so a
+# waiter which trusts the status code reports an object that no longer
+# exists as one which settled (client-python#439).
+#
+# delete-wait is deliberately not here. An object in delete-wait is
+# still a live row whose teardown is the very work a caller might be
+# waiting out, so it is pending rather than gone.
+GONE_OBJECT_STATES = frozenset({'deleted', 'hard-deleted'})
+
+
 # How long the client waits, once an agent operation has reached
 # 'complete', for the results the server writes for it to appear and for
 # a blob holding them to reach 'created'.
@@ -3124,7 +3140,9 @@ class Client:
         positive, and :class:`IncapableException` if a view does not report
         ``has_pending_operations`` at all. An object deleted while waiting
         raises :class:`ResourceNotFoundException` rather than counting as
-        settled.
+        settled, read from the view's state rather than from a 404 --
+        see GONE_OBJECT_STATES, which also says why ``delete-wait`` is
+        not one of those states.
         """
         getters = {
             'instance': self.get_instance,
@@ -3156,6 +3174,21 @@ class Client:
                 raise IncapableException(
                     '%s %s view does not report has_pending_operations'
                     % (object_type, object_ref))
+            # Nor is a deleted object a settled one. See
+            # GONE_OBJECT_STATES for why the server answers 200 here and
+            # why this is spelt as the 404 it will become: the exception
+            # is the one this method documents, the one
+            # docs/object-operations.md promises, and the one the
+            # server's own functional CI helper has a branch for which
+            # could not fire.
+            if view.get('state') in GONE_OBJECT_STATES:
+                raise ResourceNotFoundException(
+                    'API request failed', 'GET',
+                    '%s/%ss/%s' % (self.base_url, object_type, object_ref),
+                    404,
+                    json.dumps({'error': '%s %s was %s while waiting for its '
+                                'pending operations to complete'
+                                % (object_type, object_ref, view['state'])}))
             return view
 
         if timeout < 0:
