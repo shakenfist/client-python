@@ -1010,7 +1010,7 @@ def instance_screenshot(ctx, instance_ref=None, destination=None):
 @click.pass_context
 def instance_await(ctx, instance_ref=None):
     try:
-        ctx.obj['CLIENT'].instance_await_agent_ready(instance_ref)
+        ctx.obj['CLIENT'].await_agent_ready(instance_ref)
 
     except apiclient.InstanceWillNeverBeReady as e:
         print('Instance will never be ready: %s' % e)

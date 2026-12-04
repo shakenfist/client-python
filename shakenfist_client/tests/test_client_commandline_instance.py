@@ -6,6 +6,7 @@ from unittest import mock
 import testtools
 from click.testing import CliRunner
 
+from shakenfist_client import apiclient
 from shakenfist_client import util
 from shakenfist_client.commandline import instance as instance_cmd
 
@@ -809,3 +810,48 @@ class NetspecFloatTestCase(testtools.TestCase):
         # which input was refused.
         result, _ = self._invoke('network_uuid=netuuid,float=maybe')
         self.assertIn('--networkspec', result.output)
+
+
+class AwaitCommandTestCase(testtools.TestCase):
+    """``sf-client instance await`` must call a method the client has.
+
+    client-python#427: the command called ``instance_await_agent_ready``,
+    which ``apiclient.Client`` has never defined, so every invocation
+    ended in an AttributeError. Nothing caught it because there was no
+    test, and because the other command tests here pass a bare
+    ``mock.Mock()`` as the client -- which answers to any attribute name
+    at all, including a misspelt one. These use an autospec of the real
+    class instead, so a renamed or deleted method fails a test rather
+    than the command.
+    """
+
+    def _client(self):
+        return mock.create_autospec(apiclient.Client, instance=True)
+
+    def _invoke(self, client):
+        runner = CliRunner()
+        return runner.invoke(
+            instance_cmd.instance, ['await', 'inst-ref'],
+            obj={'CLIENT': client, 'OUTPUT': 'pretty'},
+            catch_exceptions=False)
+
+    def test_await_calls_await_agent_ready(self):
+        client = self._client()
+
+        result = self._invoke(client)
+
+        self.assertEqual(0, result.exit_code, result.output)
+        client.await_agent_ready.assert_called_once_with('inst-ref')
+
+    def test_await_reports_an_instance_which_will_never_be_ready(self):
+        # The command's own error path, which an AttributeError raised
+        # before it could never reach.
+        client = self._client()
+        client.await_agent_ready.side_effect = \
+            apiclient.InstanceWillNeverBeReady('instance deleted')
+
+        result = self._invoke(client)
+
+        self.assertEqual(1, result.exit_code, result.output)
+        self.assertIn('Instance will never be ready', result.output)
+        self.assertIn('instance deleted', result.output)
