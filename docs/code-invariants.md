@@ -112,11 +112,27 @@ targets and are not:
   budget would otherwise produce. The server reads `0` as "no such
   budget at all", so an operation nobody is left waiting for would run
   on under the server's own default instead of being reaped.
+- `await_agent_fetch()` carries a caller's `progress_timeout_seconds`
+  through to the server and `await_agent_command()` has no such
+  parameter. That asymmetry is the server's: `agent/get` is progress
+  capable and `agent/execute` is not, so the server stores `0.0` for an
+  execute operation's progress timeout and `instance_execute()` raises
+  `TypeError` rather than accept one.
 - `_await_agentop()` is the only place which polls an agent operation's
   state. `await_agent_command()` and `await_agent_fetch()` hand it their
   own remaining budget and then catch `AgentOperationFailed` to enrich it
   with console data; they do not re-poll. A loop below that call would be
   an already expired copy of the one inside it.
+- Collecting a completed operation's answer -- waiting for its results to
+  be written, and for a blob holding them to reach `created` -- runs on
+  `AGENTOP_RESULT_COLLECTION_TIMEOUT` and not on what is left of the
+  caller's `timeout`. The caller's budget bounds the guest doing the
+  work; once the operation is complete the guest has finished and what
+  remains is the cluster writing the answer down, so an operation which
+  completed with a tenth of a second to spare must not be reported as
+  one which produced nothing. Both waits raise `AgentAwaitTimeout`
+  rather than returning, including the blob wait, which used to read the
+  blob whether or not it had been created.
 
 The capability gate (`agentoperation-deadlines`) fails closed: against a
 server which does not advertise it the client sends nothing. The CLI

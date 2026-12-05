@@ -241,6 +241,57 @@ def _is_error_state(state):
 TERMINAL_AGENT_OPERATION_STATES = frozenset({'complete', 'error', 'expired', 'abort', 'deleted'})
 
 
+# The states an instance passes through on its way to 'created', which
+# is to say the states in which a blocking create has not finished
+# waiting. This is the server's Instance.HEALTHY_STATES
+# (shakenfist/instance.py) less 'created' itself; the client cannot
+# import that module, so keep the two in sync by hand. An error state is
+# not here: those all end in '-error', they are terminal, and a blocking
+# create returns the instance in one rather than waiting it out.
+#
+# 'preflight' is where the scheduler decides whether the instance can be
+# placed at all. Its absence from this list is why a blocking create
+# used to hand back an instance the cluster went on to refuse for lack
+# of capacity (client-python#447).
+INSTANCE_TRANSITIONAL_STATES = frozenset({'initial', 'preflight', 'creating'})
+
+
+# The object states which mean the object a caller is waiting on is
+# gone. A lookup by UUID does not filter on state -- the server's
+# from_db_by_ref goes straight to from_db, and GET /instances/<uuid>
+# answers 200 with the view whatever state it is in -- so a deleted
+# object comes back carrying has_pending_operations: false until the
+# cleaner hard deletes it, CLEANER_DELAY (an hour by default) later. A
+# 404 only arrives for a lookup by name, or after that hard delete, so a
+# waiter which trusts the status code reports an object that no longer
+# exists as one which settled (client-python#439).
+#
+# delete-wait is deliberately not here. An object in delete-wait is
+# still a live row whose teardown is the very work a caller might be
+# waiting out, so it is pending rather than gone.
+GONE_OBJECT_STATES = frozenset({'deleted', 'hard-deleted'})
+
+
+# How long the client waits, once an agent operation has reached
+# 'complete', for the results the server writes for it to appear and for
+# a blob holding them to reach 'created'.
+#
+# This is a budget of its own, measured from the moment the operation
+# completed, and deliberately not what is left of the caller's timeout.
+# The caller's timeout bounds the guest doing the work; by the time the
+# operation is complete the guest has finished, and what remains is the
+# cluster writing down the answer. Re-spending the caller's clock here
+# made a succeeded operation look like a failed one (client-python#390):
+# an operation which completed with a tenth of a second left in the
+# budget left no time at all to collect its results, and the caller was
+# told the operation returned none.
+#
+# Sixty seconds is what these loops were bounded by before they were
+# given the caller's timeout to share, so it is the figure this phase
+# has always been sized against rather than a new guess.
+AGENTOP_RESULT_COLLECTION_TIMEOUT = 60
+
+
 # The only keys an agent operation dependency edge may carry. This mirrors
 # the server's edge model, which forbids an unknown key on the parameter it
 # publishes rather than dropping it.
@@ -1281,7 +1332,10 @@ class Client:
 
         ``timeout`` bounds the whole call -- the dependency retries on the
         POST as well as the wait for the instance to leave its transitional
-        states. Pass 0 to return as soon as the POST is accepted, which is
+        states (INSTANCE_TRANSITIONAL_STATES, which includes the
+        ``preflight`` state the scheduler decides placement in, so a
+        blocking create waits for that verdict rather than returning
+        before it). Pass 0 to return as soon as the POST is accepted, which is
         what a caller that is about to call
         :meth:`await_instance_create` wants: otherwise the create and the
         await are two independent budgets on the same condition, run back
@@ -1365,7 +1419,7 @@ class Client:
         i = r.json()
 
         while True:
-            if i['state'] not in ['initial', 'creating']:
+            if i['state'] not in INSTANCE_TRANSITIONAL_STATES:
                 return i
 
             LOG.debug('Waiting for instance to be created')
@@ -2537,6 +2591,57 @@ class Client:
         """
         return max(1, round(timeout - (time.time() - start_time)))
 
+    def _collect_agentop_results(self, op, what):
+        """Wait for a completed operation's results to be written.
+
+        An operation reaches 'complete' before the server has necessarily
+        finished writing its results, so this polls until they appear.
+        The wait is AGENTOP_RESULT_COLLECTION_TIMEOUT from now, which is
+        a budget of its own: see that constant for why it is not a slice
+        of the caller's.
+
+        Raises :class:`AgentAwaitTimeout` if they never arrive. That is
+        the honest report -- the operation succeeded and this client gave
+        up collecting the answer -- where the AgentCommandError about an
+        operation returning no results this replaces blamed the guest for
+        a clock the client had spent.
+        """
+        deadline = time.time() + AGENTOP_RESULT_COLLECTION_TIMEOUT
+        while not op['results']:
+            if time.time() > deadline:
+                raise AgentAwaitTimeout(
+                    f'Agent {what} operation {op["uuid"]} completed, but its '
+                    'results had not been written '
+                    f'{AGENTOP_RESULT_COLLECTION_TIMEOUT} seconds later')
+            time.sleep(5)
+            op = self.get_agent_operation(op['uuid'])
+
+        return op
+
+    def _collect_agentop_blob(self, blob_uuid, what, role):
+        """Wait for a blob holding an operation's output to be created.
+
+        The same budget, and for the same reason, as
+        _collect_agentop_results(). Raises :class:`AgentAwaitTimeout`
+        rather than returning: this loop used to fall through to reading
+        the blob whether or not it had reached 'created', so a blob which
+        never arrived was read as the empty string and handed to the
+        caller as the command's output.
+        """
+        deadline = time.time() + AGENTOP_RESULT_COLLECTION_TIMEOUT
+        b = self.get_blob(blob_uuid)
+        while b['state'] != 'created':
+            if time.time() > deadline:
+                raise AgentAwaitTimeout(
+                    f'Agent {what} operation\'s {role} blob {blob_uuid} was '
+                    f'still in state {b["state"]} '
+                    f'{AGENTOP_RESULT_COLLECTION_TIMEOUT} seconds after the '
+                    'operation completed')
+            time.sleep(5)
+            b = self.get_blob(blob_uuid)
+
+        return b
+
     def _agent_failure_context(self, instance_uuid):
         """Gather what an operator wants to see when an agent operation fails.
 
@@ -3053,7 +3158,9 @@ class Client:
         positive, and :class:`IncapableException` if a view does not report
         ``has_pending_operations`` at all. An object deleted while waiting
         raises :class:`ResourceNotFoundException` rather than counting as
-        settled.
+        settled, read from the view's state rather than from a 404 --
+        see GONE_OBJECT_STATES, which also says why ``delete-wait`` is
+        not one of those states.
         """
         getters = {
             'instance': self.get_instance,
@@ -3085,6 +3192,21 @@ class Client:
                 raise IncapableException(
                     '%s %s view does not report has_pending_operations'
                     % (object_type, object_ref))
+            # Nor is a deleted object a settled one. See
+            # GONE_OBJECT_STATES for why the server answers 200 here and
+            # why this is spelt as the 404 it will become: the exception
+            # is the one this method documents, the one
+            # docs/object-operations.md promises, and the one the
+            # server's own functional CI helper has a branch for which
+            # could not fire.
+            if view.get('state') in GONE_OBJECT_STATES:
+                raise ResourceNotFoundException(
+                    'API request failed', 'GET',
+                    '%s/%ss/%s' % (self.base_url, object_type, object_ref),
+                    404,
+                    json.dumps({'error': '%s %s was %s while waiting for its '
+                                'pending operations to complete'
+                                % (object_type, object_ref, view['state'])}))
             return view
 
         if timeout < 0:
@@ -3155,13 +3277,17 @@ class Client:
 
         # Both budgets are what is *left* of the timeout once the agent
         # became ready, not the whole of it: await_agent_ready() shares
-        # start_time with the loops below, so an instance which spent 90 of
-        # a 120 second budget becoming ready leaves 30 seconds here. Sending
-        # the full timeout would keep the operation alive on the server long
-        # after this call gave up on it, and the loops below would be
-        # entered already expired. The floor of one second matters because
-        # the server reads a deadline of 0 as "no wall clock deadline at
-        # all", which is the opposite of what an exhausted budget means.
+        # start_time with this calculation, so an instance which spent 90
+        # of a 120 second budget becoming ready leaves 30 seconds here.
+        # Sending the full timeout would keep the operation alive on the
+        # server long after this call gave up on it. The floor of one
+        # second matters because the server reads a deadline of 0 as "no
+        # wall clock deadline at all", which is the opposite of what an
+        # exhausted budget means.
+        #
+        # The caller's clock stops being spent here. Collecting the
+        # results of an operation which has already completed runs on
+        # AGENTOP_RESULT_COLLECTION_TIMEOUT instead; see that constant.
         remaining = self._remaining_agentop_budget(start_time, timeout)
         try:
             op = self.instance_execute(
@@ -3194,17 +3320,9 @@ class Client:
                 f'    Agent state: {agent_state}\n\n'
                 f'    Console data: {cd}')
 
-        # Wait for the operation to have results.
-        while time.time() - start_time < timeout:
-            if op['results'] != {}:
-                break
-            time.sleep(5)
-            op = self.get_agent_operation(op['uuid'])
-
-        # This guard has to precede the subscripts it protects, or an empty
-        # results dict raises KeyError instead of saying what went wrong.
-        if not op['results']:
-            raise AgentCommandError('operation returned no results')
+        # Wait for the operation to have results, on a budget of this
+        # phase's own rather than what is left of the caller's.
+        op = self._collect_agentop_results(op, 'execute')
 
         exit_code = op['results']['0']['return-code']
         stderr = op['results']['0']['stderr']
@@ -3221,12 +3339,8 @@ class Client:
                 raise AgentCommandError('operation returned no stdout blob')
 
             # Wait for the blob containing stdout to be ready
-            b = self.get_blob(op['results']['0']['stdout_blob'])
-            while time.time() - start_time < timeout:
-                if b['state'] == 'created':
-                    break
-                time.sleep(5)
-                b = self.get_blob(op['results']['0']['stdout_blob'])
+            self._collect_agentop_blob(
+                op['results']['0']['stdout_blob'], 'execute', 'stdout')
 
             # Fetch the blob containing stdout
             data = ''
@@ -3243,7 +3357,25 @@ class Client:
 
         return exit_code, data
 
-    def await_agent_fetch(self, instance_uuid, path, timeout=120):
+    def await_agent_fetch(self, instance_uuid, path, timeout=120,
+                          progress_timeout_seconds=None):
+        """Fetch a file from inside an instance, waiting for the result.
+
+        ``timeout`` is this client's own wall clock budget for the whole
+        call. ``progress_timeout_seconds`` is a different budget, and the
+        server's rather than ours: how long the operation may make no
+        progress before the executor considers it stalled. Omit it for
+        the server's default, which is 30 seconds; pass 0 to disable the
+        check entirely.
+
+        The two are separate because a large transfer can legitimately
+        exceed the progress default without being stalled: the guest
+        stats the file in milliseconds and then spends longer than the
+        default producing its first chunk, so the operation expires
+        however generous a wall clock budget the caller asked for. Before
+        this parameter existed a caller had to reach past this helper to
+        instance_get() to say so (client-python#388).
+        """
         start_time = time.time()
         self.await_agent_ready(instance_uuid, timeout=timeout)
 
@@ -3254,6 +3386,7 @@ class Client:
         try:
             op = self.instance_get(
                 instance_uuid, path, deadline_seconds=remaining,
+                progress_timeout_seconds=progress_timeout_seconds,
                 await_seconds=remaining)
         except AgentOperationFailed as e:
             raise self._enriched_agent_failure(
@@ -3268,25 +3401,15 @@ class Client:
                 f'Agent fetch operation {op["uuid"]} did not complete in '
                 f'{timeout} seconds with state {op["state"]}')
 
-        # Wait for the operation to have results
-        while time.time() - start_time < timeout:
-            if op['results'] != {}:
-                break
-            time.sleep(5)
-            op = self.get_agent_operation(op['uuid'])
-
-        if not op['results']:
-            raise AgentCommandError('operation returned no results')
+        # Wait for the operation to have results, on a budget of this
+        # phase's own rather than what is left of the caller's.
+        op = self._collect_agentop_results(op, 'fetch')
         if 'content_blob' not in op['results']['0']:
             raise AgentCommandError('operation returned no content blob')
 
         # Wait for the blob containing the file to be ready
-        b = self.get_blob(op['results']['0']['content_blob'])
-        while time.time() - start_time < timeout:
-            if b['state'] == 'created':
-                break
-            time.sleep(5)
-            b = self.get_blob(op['results']['0']['content_blob'])
+        self._collect_agentop_blob(
+            op['results']['0']['content_blob'], 'fetch', 'content')
 
         # Fetch the blob containing the file
         data = ''

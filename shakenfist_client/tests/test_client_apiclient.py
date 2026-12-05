@@ -1443,6 +1443,79 @@ class ApiClientTestCase(testtools.TestCase):
                 timeout=60)
         self.assertEqual(2, self.mock_request.call_count)
 
+    def test_await_no_pending_operations_deleted_view_raises(self):
+        # The case the 404 test above cannot reach, and the one which
+        # actually happens (client-python#439). A lookup by UUID does not
+        # filter on state, so the server answers 200 with
+        # state: deleted and has_pending_operations: false until the
+        # cleaner hard deletes the object an hour later. Trusting the
+        # status code therefore reported an object which no longer exists
+        # as one which settled -- against the docstring, against
+        # docs/object-operations.md, and against the server's own
+        # functional CI helper, whose ResourceNotFoundException branch
+        # could never fire for a UUID.
+        for state in ('deleted', 'hard-deleted'):
+            self.mock_request.reset_mock()
+            self.mock_request.side_effect = None
+            self.mock_request.return_value = mock.Mock(
+                **{'json.return_value': {
+                    'uuid': 'i', 'state': state,
+                    'has_pending_operations': False}})
+            client = self._client_with('object-pending-operations')
+
+            e = self.assertRaises(
+                apiclient.ResourceNotFoundException,
+                client.await_no_pending_operations, 'instance', 'i',
+                timeout=60)
+
+            self.assertEqual(404, e.status_code)
+            self.assertIn('instance i was %s' % state, e.text)
+
+    def test_await_no_pending_operations_delete_wait_is_still_pending(self):
+        # delete-wait is not gone. The object is still a live row whose
+        # teardown is the very work a caller may be waiting out, so it
+        # must come back as a view rather than as a refusal -- otherwise
+        # "wait for this delete to finish" would raise on the state it
+        # was asked to wait through.
+        view = {'uuid': 'i', 'state': 'delete-wait',
+                'has_pending_operations': False}
+        self.mock_request.return_value = mock.Mock(
+            **{'json.return_value': view})
+        client = self._client_with('object-pending-operations')
+
+        self.assertEqual(
+            view,
+            client.await_no_pending_operations('instance', 'i', timeout=60))
+
+    def test_await_no_pending_operations_no_wait_deleted_view_raises(self):
+        # A negative timeout returns the current view without waiting,
+        # and that shortcut must refuse a deleted object too: it reads
+        # the same view through the same fetch().
+        self.mock_request.return_value = mock.Mock(
+            **{'json.return_value': {'uuid': 'i', 'state': 'deleted',
+                                     'has_pending_operations': False}})
+        client = self._client_with('object-pending-operations')
+        client.async_strategy = apiclient.ASYNC_CONTINUE
+
+        self.assertRaises(
+            apiclient.ResourceNotFoundException,
+            client.await_no_pending_operations, 'instance', 'i')
+
+    def test_await_no_pending_operations_a_live_object_has_no_state_check(self):
+        # A view in an ordinary state is returned as it always was. This
+        # is here because the obvious spelling of the fix -- refusing any
+        # view whose state is not 'created' -- would break every caller
+        # waiting on an object which is still being built.
+        view = {'uuid': 'i', 'state': 'creating',
+                'has_pending_operations': False}
+        self.mock_request.return_value = mock.Mock(
+            **{'json.return_value': view})
+        client = self._client_with('object-pending-operations')
+
+        self.assertEqual(
+            view,
+            client.await_no_pending_operations('instance', 'i', timeout=60))
+
     def test_await_no_pending_operations_zero_timeout(self):
         # A zero timeout checks once and raises if the object is pending.
         self.mock_request.side_effect = [
@@ -2465,6 +2538,55 @@ class InstanceCreateBudgetTestCase(testtools.TestCase):
 
         self.assertEqual('created', i['state'])
         get_instance.assert_called_once_with('notreallyauuid')
+
+    def test_a_blocking_create_waits_through_preflight(self):
+        # client-python#447: the state list this loop tested predated the
+        # preflight state, which is where the scheduler decides whether
+        # the instance can be placed at all. An instance sitting in
+        # preflight therefore counted as done, so every blocking caller
+        # got an instance back before the cluster had judged it -- and a
+        # create the cluster went on to refuse for lack of capacity
+        # looked, to the caller, exactly like one that had succeeded. The
+        # failure then surfaced at the first thing which needed the
+        # instance to be running, which in the case that found this was
+        # an SSH wait timing out five minutes later.
+        self.mock_request.return_value.json.return_value = {
+            'uuid': 'notreallyauuid', 'state': 'preflight'}
+        client = self._client()
+        with mock.patch.object(client, 'get_instance') as get_instance:
+            get_instance.return_value = {
+                'uuid': 'notreallyauuid', 'state': 'created'}
+            i = client.create_instance(
+                'foo', 1, 2048, ['netuuid1'], ['8@cirros'], 'sshkey', None)
+
+        self.assertEqual('created', i['state'])
+        get_instance.assert_called_once_with('notreallyauuid')
+
+    def test_a_blocking_create_returns_a_refused_instance(self):
+        # The other side of waiting for the verdict: when the verdict is
+        # no, the instance is in preflight-error and the wait is over.
+        # Waiting out a terminal state would turn a prompt refusal into
+        # the full timeout.
+        self.mock_request.return_value.json.return_value = {
+            'uuid': 'notreallyauuid', 'state': 'preflight'}
+        client = self._client()
+        with mock.patch.object(client, 'get_instance') as get_instance:
+            get_instance.return_value = {
+                'uuid': 'notreallyauuid', 'state': 'preflight-error'}
+            i = client.create_instance(
+                'foo', 1, 2048, ['netuuid1'], ['8@cirros'], 'sshkey', None)
+
+        self.assertEqual('preflight-error', i['state'])
+        get_instance.assert_called_once_with('notreallyauuid')
+
+    def test_the_transitional_states_are_the_servers_healthy_ones(self):
+        # Instance.HEALTHY_STATES in shakenfist/instance.py, less
+        # 'created'. The client cannot import that module, so this
+        # asserts the hand-made copy rather than leaving a new server
+        # state to be noticed by a caller instead.
+        self.assertEqual(
+            frozenset({'initial', 'preflight', 'creating'}),
+            apiclient.INSTANCE_TRANSITIONAL_STATES)
 
     def test_await_checks_once_before_giving_up(self):
         # With timeout=0 the old loop body never ran, so the error path
@@ -3624,11 +3746,17 @@ class AgentOperationAwaitTestCase(testtools.TestCase):
         self.assertIn('panic: oops', str(e))
         self.assertIn('Agent state: ready', str(e))
 
-    def test_await_agent_command_empty_results_raises_command_error(self):
-        # The guard has to precede the subscripts it protects. It used to
-        # sit below `op['results']['0']['return-code']`, which made it
-        # unreachable: an operation which completed with an empty results
-        # dict raised KeyError instead of saying what had gone wrong.
+    def test_await_agent_command_results_which_never_arrive_time_out(self):
+        # Two things at once. The guard has to precede the subscripts it
+        # protects: it used to sit below
+        # `op['results']['0']['return-code']`, which made it unreachable,
+        # so an operation which completed with an empty results dict
+        # raised KeyError instead of saying what had gone wrong. And what
+        # it says has to be a timeout rather than
+        # AgentCommandError('operation returned no results'), which named
+        # the wrong condition -- the operation completed, and it was this
+        # client that ran out of time collecting the answer
+        # (client-python#390).
         clock = _FakeClock()
         client = self._client()
         op = {'uuid': 'op1', 'state': 'complete', 'results': {}}
@@ -3639,10 +3767,12 @@ class AgentOperationAwaitTestCase(testtools.TestCase):
                     client, 'get_agent_operation',
                     side_effect=clock.advancing(300, dict(op))):
             e = self.assertRaises(
-                apiclient.AgentCommandError,
+                apiclient.AgentAwaitTimeout,
                 client.await_agent_command, 'notreallyauuid', 'true')
 
-        self.assertIn('operation returned no results', str(e))
+        self.assertIn('op1', str(e))
+        self.assertIn('completed', str(e))
+        self.assertIn('results had not been written', str(e))
 
     # -- await_agent_fetch --------------------------------------------
 
@@ -3722,7 +3852,8 @@ class AgentOperationAwaitTestCase(testtools.TestCase):
             client.await_agent_fetch('notreallyauuid', '/tmp/f', timeout=42)
 
         instance_get.assert_called_with(
-            'notreallyauuid', '/tmp/f', deadline_seconds=42, await_seconds=42)
+            'notreallyauuid', '/tmp/f', deadline_seconds=42,
+            progress_timeout_seconds=None, await_seconds=42)
 
     def test_await_agent_fetch_slow_operation_still_reaches_results(self):
         # Every loop in this method must share the same `timeout`
@@ -4076,6 +4207,297 @@ class AgentOperationDeadlineTestCase(testtools.TestCase):
         sent = self._sent_data()
         self.assertEqual(0, sent['progress_timeout_seconds'])
         self.assertNotIn('deadline_seconds', sent)
+
+
+class AgentOperationResultCollectionTestCase(testtools.TestCase):
+    """Collecting a completed operation's results is its own budget.
+
+    client-python#390: the loops which wait for an operation's results to
+    be written, and for a blob holding them to reach 'created', were
+    bounded by `time.time() - start_time < timeout` against the same
+    start_time the operation itself had already spent. An operation which
+    completed near the end of the caller's budget therefore left no time
+    at all to collect its answer, and the caller was told the operation
+    returned no results -- naming the guest's conduct for what was this
+    client's own exhausted clock.
+
+    The overshoot is not hypothetical arithmetic. await_agent_ready()
+    breaks its loops after a five second sleep, so it can succeed at up
+    to timeout + 5; _await_agentop()'s deadline is computed after the
+    POST returns; and _remaining_agentop_budget() rounds, which can add
+    half a second. All three push the moment of completion past the
+    caller's original deadline.
+    """
+
+    def setUp(self):
+        super().setUp()
+
+        self.capabilities = mock.patch(
+            'shakenfist_client.apiclient.Client._collect_capabilities')
+        self.capabilities.start()
+        self.addCleanup(self.capabilities.stop)
+
+        self.sleep = mock.patch('time.sleep')
+        self.sleep.start()
+        self.addCleanup(self.sleep.stop)
+
+    def _client(self):
+        return apiclient.Client(suppress_configuration_lookup=True,
+                                base_url='http://localhost:13000')
+
+    def test_the_collection_budget_is_not_the_callers(self):
+        # The budget this phase runs on has to be its own, not a slice of
+        # the caller's: by the time an operation is complete the guest has
+        # finished and what remains is the cluster writing the answer down.
+        self.assertEqual(60, apiclient.AGENTOP_RESULT_COLLECTION_TIMEOUT)
+
+    # -- await_agent_command ------------------------------------------
+
+    def test_execute_results_outlive_an_exhausted_caller_budget(self):
+        # The operation completes at 125 seconds of a 120 second budget,
+        # which is reachable in the ways this class's docstring lists, and
+        # its results take two polls to appear. Against the pre-fix code
+        # the results loop was already expired and this raised
+        # AgentCommandError('operation returned no results') about an
+        # operation which had succeeded.
+        #
+        # time.sleep advances the clock here, rather than being a no-op
+        # as it is in the rest of this class. It is what makes the test
+        # discriminating: a collection phase given no budget at all
+        # survives its first poll either way, because nothing has yet
+        # taken any time, and only shows itself on the second.
+        clock = _FakeClock()
+        client = self._client()
+        no_results = {'uuid': 'op1', 'state': 'complete', 'results': {}}
+        with_results = {
+            'uuid': 'op1', 'state': 'complete',
+            'results': {'0': {'return-code': 0, 'stderr': '',
+                              'stdout': 'hello'}}}
+        polls = [dict(no_results), dict(with_results)]
+
+        with mock.patch('time.time', clock), \
+                mock.patch('time.sleep', clock.advancing(5)), \
+                mock.patch.object(client, 'await_agent_ready'), \
+                mock.patch.object(
+                    client, 'instance_execute',
+                    side_effect=clock.advancing(125, dict(no_results))), \
+                mock.patch.object(
+                    client, 'get_agent_operation',
+                    side_effect=lambda _u: polls.pop(0)) as get_op:
+            exit_code, data = client.await_agent_command(
+                'notreallyauuid', 'true', timeout=120)
+
+        self.assertEqual(0, exit_code)
+        self.assertEqual('hello', data)
+        self.assertEqual(2, get_op.call_count)
+
+    def test_execute_stdout_blob_outlives_an_exhausted_caller_budget(self):
+        # The same thing one layer down, and worse before the fix: the
+        # blob loop did not report its expiry at all. It fell through to
+        # get_blob_data() whether or not the blob had reached 'created',
+        # so a blob which had not yet been written was read as the
+        # command's output.
+        clock = _FakeClock()
+        client = self._client()
+        op = {'uuid': 'op1', 'state': 'complete',
+              'results': {'0': {'return-code': 0, 'stderr': '',
+                                'stdout_blob': 'blob1'}}}
+        blobs = [{'state': 'creating'}, {'state': 'creating'},
+                 {'state': 'created'}]
+
+        with mock.patch('time.time', clock), \
+                mock.patch('time.sleep', clock.advancing(5)), \
+                mock.patch.object(client, 'await_agent_ready'), \
+                mock.patch.object(
+                    client, 'instance_execute',
+                    side_effect=clock.advancing(125, dict(op))), \
+                mock.patch.object(
+                    client, 'get_blob',
+                    side_effect=lambda _u: blobs.pop(0)), \
+                mock.patch.object(
+                    client, 'get_blob_data',
+                    return_value=[b'from the blob']) as get_blob_data:
+            _exit_code, data = client.await_agent_command(
+                'notreallyauuid', 'true', timeout=120)
+
+        self.assertEqual('from the blob', data)
+        self.assertEqual([], blobs)
+        get_blob_data.assert_called_once_with('blob1')
+
+    def test_execute_stdout_blob_which_never_arrives_is_reported(self):
+        # Not read as an empty string and handed back as the command's
+        # output, which is what falling through to get_blob_data() did.
+        clock = _FakeClock()
+        client = self._client()
+        op = {'uuid': 'op1', 'state': 'complete',
+              'results': {'0': {'return-code': 0, 'stderr': '',
+                                'stdout_blob': 'blob1'}}}
+
+        with mock.patch('time.time', clock), \
+                mock.patch.object(client, 'await_agent_ready'), \
+                mock.patch.object(client, 'instance_execute',
+                                  return_value=dict(op)), \
+                mock.patch.object(
+                    client, 'get_blob',
+                    side_effect=clock.advancing(300, {'state': 'creating'})), \
+                mock.patch.object(client, 'get_blob_data') as get_blob_data:
+            e = self.assertRaises(
+                apiclient.AgentAwaitTimeout,
+                client.await_agent_command, 'notreallyauuid', 'true',
+                timeout=120)
+
+        get_blob_data.assert_not_called()
+        self.assertIn('blob1', str(e))
+        self.assertIn('stdout', str(e))
+        self.assertIn('creating', str(e))
+
+    # -- await_agent_fetch --------------------------------------------
+
+    def test_fetch_results_outlive_an_exhausted_caller_budget(self):
+        clock = _FakeClock()
+        client = self._client()
+        no_results = {'uuid': 'op1', 'state': 'complete', 'results': {}}
+        with_results = {'uuid': 'op1', 'state': 'complete',
+                        'results': {'0': {'content_blob': 'blob1'}}}
+        polls = [dict(no_results), dict(with_results)]
+
+        with mock.patch('time.time', clock), \
+                mock.patch('time.sleep', clock.advancing(5)), \
+                mock.patch.object(client, 'await_agent_ready'), \
+                mock.patch.object(
+                    client, 'instance_get',
+                    side_effect=clock.advancing(125, dict(no_results))), \
+                mock.patch.object(client, 'get_agent_operation',
+                                  side_effect=lambda _u: polls.pop(0)), \
+                mock.patch.object(client, 'get_blob',
+                                  return_value={'state': 'created'}), \
+                mock.patch.object(client, 'get_blob_data',
+                                  return_value=[b'the file']):
+            data = client.await_agent_fetch(
+                'notreallyauuid', '/tmp/f', timeout=120)
+
+        self.assertEqual('the file', data)
+
+    def test_fetch_results_which_never_arrive_time_out(self):
+        clock = _FakeClock()
+        client = self._client()
+        op = {'uuid': 'op1', 'state': 'complete', 'results': {}}
+
+        with mock.patch('time.time', clock), \
+                mock.patch.object(client, 'await_agent_ready'), \
+                mock.patch.object(client, 'instance_get',
+                                  return_value=dict(op)), \
+                mock.patch.object(
+                    client, 'get_agent_operation',
+                    side_effect=clock.advancing(300, dict(op))):
+            e = self.assertRaises(
+                apiclient.AgentAwaitTimeout,
+                client.await_agent_fetch, 'notreallyauuid', '/tmp/f',
+                timeout=120)
+
+        self.assertIn('results had not been written', str(e))
+
+    def test_fetch_content_blob_which_never_arrives_is_reported(self):
+        clock = _FakeClock()
+        client = self._client()
+        op = {'uuid': 'op1', 'state': 'complete',
+              'results': {'0': {'content_blob': 'blob1'}}}
+
+        with mock.patch('time.time', clock), \
+                mock.patch.object(client, 'await_agent_ready'), \
+                mock.patch.object(client, 'instance_get',
+                                  return_value=dict(op)), \
+                mock.patch.object(
+                    client, 'get_blob',
+                    side_effect=clock.advancing(300, {'state': 'creating'})), \
+                mock.patch.object(client, 'get_blob_data') as get_blob_data:
+            e = self.assertRaises(
+                apiclient.AgentAwaitTimeout,
+                client.await_agent_fetch, 'notreallyauuid', '/tmp/f',
+                timeout=120)
+
+        get_blob_data.assert_not_called()
+        self.assertIn('content', str(e))
+        self.assertIn('blob1', str(e))
+
+
+class AgentFetchProgressTimeoutTestCase(testtools.TestCase):
+    """await_agent_fetch() must be able to name a progress timeout.
+
+    client-python#388: the helper passed instance_get() a deadline and an
+    await budget but never a progress timeout, and exposed no way for a
+    caller to supply one. Every fetch was therefore pinned to the
+    server's default of 30 seconds, however generous a wall clock budget
+    the caller asked for -- so a large transfer whose guest took longer
+    than that to produce its first chunk expired, and the caller who
+    asked for ten minutes had been given no way to say so.
+
+    These assert against the request body rather than against the
+    helper's arguments, because the point of the parameter is that the
+    value reaches the server.
+    """
+
+    def setUp(self):
+        super().setUp()
+
+        self.request_url = mock.patch(
+            'shakenfist_client.apiclient.Client._request_url')
+        self.mock_request = self.request_url.start()
+        self.addCleanup(self.request_url.stop)
+        self.mock_request.return_value.json.return_value = {
+            'uuid': 'op1', 'state': 'complete',
+            'results': {'0': {'content_blob': 'blob1'}}}
+
+        self.capabilities = mock.patch(
+            'shakenfist_client.apiclient.Client._collect_capabilities')
+        self.capabilities.start()
+        self.addCleanup(self.capabilities.stop)
+
+        self.sleep = mock.patch('time.sleep')
+        self.sleep.start()
+        self.addCleanup(self.sleep.stop)
+
+    def _client(self):
+        client = apiclient.Client(suppress_configuration_lookup=True,
+                                  base_url='http://localhost:13000')
+        client.root_html = 'instance-get agentoperation-deadlines'
+        return client
+
+    def _fetch(self, **kwargs):
+        client = self._client()
+        with mock.patch.object(client, 'await_agent_ready'), \
+                mock.patch.object(client, 'get_blob',
+                                  return_value={'state': 'created'}), \
+                mock.patch.object(client, 'get_blob_data',
+                                  return_value=[b'content']):
+            data = client.await_agent_fetch('inst1', '/path', **kwargs)
+
+        return data, self.mock_request.call_args.kwargs['data']
+
+    def test_a_progress_timeout_reaches_the_server(self):
+        data, sent = self._fetch(timeout=600, progress_timeout_seconds=300)
+
+        self.assertEqual('content', data)
+        self.assertEqual(300, sent['progress_timeout_seconds'])
+
+    def test_a_zero_progress_timeout_is_not_dropped(self):
+        # Zero disables the progress check on the server, which is a
+        # different answer from omitting the key, and is the one a caller
+        # with a known-slow transfer actually wants. Tested here as well
+        # as on instance_get() because a helper which forwarded the value
+        # with `if progress_timeout_seconds:` would pass the test above
+        # and silently drop this.
+        _data, sent = self._fetch(timeout=600, progress_timeout_seconds=0)
+
+        self.assertEqual(0, sent['progress_timeout_seconds'])
+
+    def test_an_omitted_progress_timeout_sends_nothing(self):
+        # An absent key means "the server's own default applies", which
+        # is the right request for a caller who did not ask.
+        _data, sent = self._fetch(timeout=600)
+
+        self.assertNotIn('progress_timeout_seconds', sent)
+        self.assertIn('deadline_seconds', sent)
 
 
 class APIExceptionTestCase(testtools.TestCase):
