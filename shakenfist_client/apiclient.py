@@ -241,6 +241,21 @@ def _is_error_state(state):
 TERMINAL_AGENT_OPERATION_STATES = frozenset({'complete', 'error', 'expired', 'abort', 'deleted'})
 
 
+# The states an instance passes through on its way to 'created', which
+# is to say the states in which a blocking create has not finished
+# waiting. This is the server's Instance.HEALTHY_STATES
+# (shakenfist/instance.py) less 'created' itself; the client cannot
+# import that module, so keep the two in sync by hand. An error state is
+# not here: those all end in '-error', they are terminal, and a blocking
+# create returns the instance in one rather than waiting it out.
+#
+# 'preflight' is where the scheduler decides whether the instance can be
+# placed at all. Its absence from this list is why a blocking create
+# used to hand back an instance the cluster went on to refuse for lack
+# of capacity (client-python#447).
+INSTANCE_TRANSITIONAL_STATES = frozenset({'initial', 'preflight', 'creating'})
+
+
 # The object states which mean the object a caller is waiting on is
 # gone. A lookup by UUID does not filter on state -- the server's
 # from_db_by_ref goes straight to from_db, and GET /instances/<uuid>
@@ -1317,7 +1332,10 @@ class Client:
 
         ``timeout`` bounds the whole call -- the dependency retries on the
         POST as well as the wait for the instance to leave its transitional
-        states. Pass 0 to return as soon as the POST is accepted, which is
+        states (INSTANCE_TRANSITIONAL_STATES, which includes the
+        ``preflight`` state the scheduler decides placement in, so a
+        blocking create waits for that verdict rather than returning
+        before it). Pass 0 to return as soon as the POST is accepted, which is
         what a caller that is about to call
         :meth:`await_instance_create` wants: otherwise the create and the
         await are two independent budgets on the same condition, run back
@@ -1401,7 +1419,7 @@ class Client:
         i = r.json()
 
         while True:
-            if i['state'] not in ['initial', 'creating']:
+            if i['state'] not in INSTANCE_TRANSITIONAL_STATES:
                 return i
 
             LOG.debug('Waiting for instance to be created')

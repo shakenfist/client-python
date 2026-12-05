@@ -2539,6 +2539,55 @@ class InstanceCreateBudgetTestCase(testtools.TestCase):
         self.assertEqual('created', i['state'])
         get_instance.assert_called_once_with('notreallyauuid')
 
+    def test_a_blocking_create_waits_through_preflight(self):
+        # client-python#447: the state list this loop tested predated the
+        # preflight state, which is where the scheduler decides whether
+        # the instance can be placed at all. An instance sitting in
+        # preflight therefore counted as done, so every blocking caller
+        # got an instance back before the cluster had judged it -- and a
+        # create the cluster went on to refuse for lack of capacity
+        # looked, to the caller, exactly like one that had succeeded. The
+        # failure then surfaced at the first thing which needed the
+        # instance to be running, which in the case that found this was
+        # an SSH wait timing out five minutes later.
+        self.mock_request.return_value.json.return_value = {
+            'uuid': 'notreallyauuid', 'state': 'preflight'}
+        client = self._client()
+        with mock.patch.object(client, 'get_instance') as get_instance:
+            get_instance.return_value = {
+                'uuid': 'notreallyauuid', 'state': 'created'}
+            i = client.create_instance(
+                'foo', 1, 2048, ['netuuid1'], ['8@cirros'], 'sshkey', None)
+
+        self.assertEqual('created', i['state'])
+        get_instance.assert_called_once_with('notreallyauuid')
+
+    def test_a_blocking_create_returns_a_refused_instance(self):
+        # The other side of waiting for the verdict: when the verdict is
+        # no, the instance is in preflight-error and the wait is over.
+        # Waiting out a terminal state would turn a prompt refusal into
+        # the full timeout.
+        self.mock_request.return_value.json.return_value = {
+            'uuid': 'notreallyauuid', 'state': 'preflight'}
+        client = self._client()
+        with mock.patch.object(client, 'get_instance') as get_instance:
+            get_instance.return_value = {
+                'uuid': 'notreallyauuid', 'state': 'preflight-error'}
+            i = client.create_instance(
+                'foo', 1, 2048, ['netuuid1'], ['8@cirros'], 'sshkey', None)
+
+        self.assertEqual('preflight-error', i['state'])
+        get_instance.assert_called_once_with('notreallyauuid')
+
+    def test_the_transitional_states_are_the_servers_healthy_ones(self):
+        # Instance.HEALTHY_STATES in shakenfist/instance.py, less
+        # 'created'. The client cannot import that module, so this
+        # asserts the hand-made copy rather than leaving a new server
+        # state to be noticed by a caller instead.
+        self.assertEqual(
+            frozenset({'initial', 'preflight', 'creating'}),
+            apiclient.INSTANCE_TRANSITIONAL_STATES)
+
     def test_await_checks_once_before_giving_up(self):
         # With timeout=0 the old loop body never ran, so the error path
         # referenced an unbound name. An instance that is already created

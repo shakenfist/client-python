@@ -68,8 +68,10 @@ particular:
   trip after its deadline.
 - **`create_instance()` spends one budget on both halves of the call.**
   Its `timeout` bounds waiting out the refusal *and* the subsequent wait
-  for the instance to leave `initial`/`creating`, so a caller that wants
-  both must size it to cover both. An exhausted budget does not raise
+  for the instance to leave `initial`, `preflight` and `creating`, so a
+  caller that wants both must size it to cover both. `preflight` is
+  where the scheduler decides whether the instance can be placed, so
+  that wait now includes waiting for the cluster's verdict. An exhausted budget does not raise
   there: the wait gives up and returns the instance while it is still in
   a transitional state, which a caller cannot tell apart from success.
   Enabling this flag makes that return more likely, because the capacity
