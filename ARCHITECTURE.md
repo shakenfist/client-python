@@ -78,6 +78,19 @@ REST API:
   `ServiceUnavailableException` so a retryable refusal can be caught
   apart from a durable one. `docs/namespace-claims.md` describes the
   two claim states and the refusal statuses.
+- **Capacity holds**: `get_namespace_claim_holds`,
+  `book_namespace_claim_holds` and `release_namespace_claim_hold` list,
+  book and release room booked inside a claim on a particular node
+  (`/auth/namespaces/<namespace>/claims/<claim>/holds`), and
+  `create_instance(hold=...)` consumes one. All are gated on the
+  `claim-shape-holds` capability and need a cluster administrator. Shapes
+  are parsed by `util.parse_shape` for both the hold commands and the
+  placement query. `docs/namespace-claims.md` describes them.
+- **Placement query**: `check_placement` asks whether a set of instance
+  shapes would fit now (`POST /placement`), creating and reserving nothing.
+  A set that does not fit is a successful answer with `fits` false rather
+  than an exception. It is gated on the `placement-query` capability.
+  `docs/placement-query.md` describes it.
 - **Namespace key metadata**: `get_namespace_keys` and
   `get_namespace_key` read a key's expiry, scopes and provenance
   (`/auth/namespaces/<namespace>/keys`, the collection with

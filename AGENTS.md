@@ -59,8 +59,9 @@ about to change before changing it:
 | Area | Invariants | User-facing documentation |
 |------|-----------|---------------------------|
 | VDI consoles (`apiclient.py`, `commandline/instance.py`) | token never reaches a bearer header, two redaction mechanisms that are not interchangeable | `docs/vdi-console.md` |
-| Namespace capacity claims | field-mask body, duration not timestamp, separate state columns, 503 | `docs/namespace-claims.md` |
-| Node and cluster capacity views | the binding marker copies the server's arithmetic, four separate ledger columns, `n/a` versus `-` | `docs/cluster-capacity.md` |
+| Namespace capacity claims | field-mask body, duration not timestamp, separate state columns, 503, hold verbs gated on a capability, no affinity on a hold shape | `docs/namespace-claims.md` |
+| Node and cluster capacity views | the binding marker copies the server's arithmetic, four separate ledger columns, `n/a` versus `-`, append-only simple columns, a degraded read is not a zero | `docs/cluster-capacity.md` |
+| Placement query (`commandline/placement.py`) | a set that does not fit is a successful answer with `fits` false, per-shape nodes only for an administrator, `--affinity` pairs with `--shape` by position | `docs/placement-query.md` |
 | Agent operation deadlines | three budgets kept apart, `is not None` rather than truthiness, one poller | `--help` on `instance execute` / `upload` / `download` |
 | Artifact uploads (`apiclient.py`, `util.py`) | `artifact_type` is gated on the capability because an undeclared body key is a server side TypeError | docstring on `_artifact_type_body()` |
 | The mode on `instance upload` (`commandline/instance.py`) | a decimal string, not the integer it was and not the octal a reader expects | `--help` on `instance upload` |

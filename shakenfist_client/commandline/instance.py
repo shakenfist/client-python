@@ -436,7 +436,7 @@ order you specify them being significant.
 @click.option('--force', is_flag=True, default=False,
               help='Allow very small memory instances.')
 @click.option('-m', '--metadata', type=click.STRING, multiple=True,
-              help='Add key=value pair to instance metadata eg. affinity=\'{"fastdisk":10}\'')
+              help='Add key=value pair to instance metadata eg. affinity=\'{"require_without_tag": ["batch"]}\'')
 @click.option('-s', '--side-channel', type=click.STRING, multiple=True,
               help=('A named side channel which will appear inside the guest as a '
                     'virtio-serial port or vsock device. If not specified, the '

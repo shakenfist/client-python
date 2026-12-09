@@ -64,6 +64,41 @@ invariants in the code look like tidy-up targets and are not:
   retry budget -- and a caller has to be able to tell them from a
   durable refusal. `main.py`'s `GroupCatchExceptions` reports it as a
   retry. The client does not retry a 503 itself.
+- Each hold verb (`get_namespace_claim_holds()`,
+  `book_namespace_claim_holds()`, `release_namespace_claim_hold()`) probes
+  the `claim-shape-holds` capability before sending anything. Against a
+  server without it the sub-resource does not exist, and the probe is what
+  turns that into a refusal the caller can read. Do not drop it as a
+  redundant round trip.
+- `create_instance()` checks that capability on exactly the condition it
+  builds the `hold` body key on: `if hold`. That is what stops a named hold
+  reaching a server which would quietly place the instance anywhere
+  instead, and it is why an ordinary create neither probes nor changes
+  behaviour. A check on a wider condition costs every create a round trip;
+  on a narrower one, it lets a named hold through unchecked.
+- A hold shape is built with `util.parse_shape()` and carries no
+  `affinity` key, while a placement query's shape may. The two vocabularies
+  differ by that one key on purpose: a hold is booked on a node rather
+  than against a rule, and the server refuses a document there. Do not
+  merge the two shape builders to "share" the key.
+
+## Placement Query
+
+What `sf-client placement check` does and how to read its answer is in
+[placement-query.md](placement-query.md). These invariants look like
+tidy-up targets and are not:
+
+- `check_placement()` returns a set that does not fit rather than raising,
+  and the command exits zero for it. The server answers `fits: false` with
+  a 200 precisely so "the cluster is full" can be told from "the query
+  failed"; raising would discard the distinction the endpoint exists to
+  draw.
+- `--affinity` pairs with `--shape` by position, and a differing count is
+  refused. Padding the shorter list would attach a document to the wrong
+  shape or drop one silently.
+- The per-shape node and candidate list is rendered only when it arrived.
+  The server sends it to a cluster administrator alone, so indexing it
+  unconditionally fails for everyone else.
 
 ## Node Capacity View
 
@@ -85,6 +120,16 @@ tidy-up targets and are not:
 - `n/a` (key absent: an older server) and `-` (key sent as `None`) are
   deliberately different, via `util.render_optional()`. Do not render
   either as zero.
+- A degraded displaced-holds read is rendered as unknown, never as zero.
+  The server sends a count of zero with a degraded flag when it could not
+  read them, so printing the count alone says "none" about a question
+  nobody managed to ask. This is the same kind of thing as `n/a` versus
+  `-`, and for the same reason.
+- `CAPACITY_SIMPLE_KEYS` is append-only, and so is deliberately not in the
+  order the server publishes its keys: the held figures sit last although
+  the server publishes `cpu_held` mid-sequence. Scripts read simple output
+  by column, so a key inserted to match the server moves every column after
+  it. Do not re-sort the tuple.
 
 ## Agent Operation Deadlines
 
