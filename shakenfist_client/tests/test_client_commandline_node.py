@@ -250,7 +250,7 @@ def _table_rows(output, heading):
 
 
 CPU_HEADING = 'CPU (vCPUs; * marks what the scheduler admits against):'
-CPU_COLUMNS = ['node', 'committed', 'measured', 'limit', 'hard max', 'available', 'schedulable',
+CPU_COLUMNS = ['node', 'committed', 'held', 'measured', 'limit', 'hard max', 'available', 'schedulable',
                'load 1/5/15', 'notes']
 
 
@@ -319,7 +319,7 @@ class NodeCapacityTestCase(testtools.TestCase):
         self.assertNotIn('*', ''.join(row.values()))
         self.assertEqual('', row['notes'])
         disk = {r[0]: r for r in _table_rows(result.output, 'Disk (GB):')}
-        self.assertEqual(['sf-5', 'n/a', 'n/a', '1780.0', ''], disk['sf-5'])
+        self.assertEqual(['sf-5', 'n/a', 'n/a', 'n/a', '1780.0', ''], disk['sf-5'])
 
     def test_clamped_notes(self):
         output = self._capacity().output
@@ -332,10 +332,10 @@ class NodeCapacityTestCase(testtools.TestCase):
         self.assertEqual(('-12.0', 'over limit'),
                          (self._cpu_rows(output)['sf-4']['available'], self._cpu_rows(output)['sf-4']['notes']))
         memory = {r[0]: r for r in _table_rows(output, 'Memory (MB):')}
-        self.assertEqual(['sf-4', '405504', '-12288', '393216.0', '8192', '81920', 'over limit'],
+        self.assertEqual(['sf-4', '405504', 'n/a', '-12288', '393216.0', '8192', '81920', 'over limit'],
                          memory['sf-4'])
         disk = {r[0]: r for r in _table_rows(output, 'Disk (GB):')}
-        self.assertEqual(['sf-4', '1950', '1900', '-15.0', 'over limit'], disk['sf-4'])
+        self.assertEqual(['sf-4', '1950', 'n/a', '1900', '-15.0', 'over limit'], disk['sf-4'])
 
     def test_no_capacity_row_noted_in_every_table(self):
         output = self._capacity().output
@@ -419,16 +419,16 @@ class NodeCapacityTestCase(testtools.TestCase):
         lines = result.output.splitlines()
         self.assertEqual(','.join(('name', 'uuid', 'capacity_degraded') + node_cmd.CAPACITY_SIMPLE_KEYS),
                          lines[0])
-        self.assertEqual(27, len(lines[0].split(',')))
+        self.assertEqual(30, len(lines[0].split(',')))
         self.assertEqual(
             'sf-1,%s,False,32,30,False,False,True,90,90.0,18,1792886390.12,24,66.0,2.41,2.13,1.87,'
-            '8192,81920,393216.0,40960,344064,1780.0,1900,700,9,8' % _uuid(1), lines[1])
+            '8192,81920,393216.0,40960,344064,1780.0,1900,700,9,8,n/a,n/a,n/a' % _uuid(1), lines[1])
         self.assertEqual(
             'sf-3,%s,False,32,30,False,False,False,-,90.0,6,1792886390.12,0,84.0,2.41,2.13,1.87,'
-            '8192,81920,393216.0,0,380928,1780.0,-,0,2,2' % _uuid(3), lines[3])
+            '8192,81920,393216.0,0,380928,1780.0,-,0,2,2,n/a,n/a,n/a' % _uuid(3), lines[3])
         self.assertEqual(
             'sf-5,%s,False,32,30,n/a,n/a,n/a,n/a,90.0,10,n/a,n/a,80.0,0.5,0.4,0.3,'
-            '8192,81920,393216.0,40960,344064,1780.0,n/a,n/a,9,8' % _uuid(5), lines[5])
+            '8192,81920,393216.0,40960,344064,1780.0,n/a,n/a,9,8,n/a,n/a,n/a' % _uuid(5), lines[5])
         self.assertTrue(lines[6].startswith(UNKNOWN_UUID + ',' + UNKNOWN_UUID + ','))
         self.assertEqual(['', 'not_reported,name,uuid,reason',
                           'not_reported,sf-6,%s,n/a' % _uuid(6),
@@ -739,3 +739,110 @@ class NodeCapacityExclusionsAndLedgerTestCase(testtools.TestCase):
     def test_json_is_the_payload_verbatim(self):
         result = self._capacity(output='json')
         self.assertEqual(capacity_current_resources(), json.loads(result.output))
+
+
+HELD_NODE_KEYS = {'cpu_held': 6, 'ram_held_mb': 2048, 'disk_held_gb': 30}
+
+# The columns of simple output before the held figures were added, written out
+# so that a reorder cannot pass by comparing the constant to itself.
+SIMPLE_KEYS_BEFORE_HELD = [
+    'cpu_max_per_instance', 'cpu_schedulable', 'cpu_reservation_clamped', 'memory_reservation_clamped',
+    'cpu_committed_row_present', 'cpu_limit', 'cpu_hard_max', 'cpu_measured', 'domains_enumerated_at',
+    'cpu_committed', 'cpu_available', 'cpu_load_1', 'cpu_load_5', 'cpu_load_15', 'memory_reserved_mb',
+    'ram_max_per_instance', 'ram_max', 'ram_committed', 'ram_available', 'disk_available', 'disk_limit_gb',
+    'disk_committed_gb', 'instances_total', 'instances_active']
+
+
+class NodeCapacityHeldTestCase(testtools.TestCase):
+    """Tests for the held figures, displaced holds and overbooked nodes in ``node capacity``."""
+
+    def _capacity(self, resources, output='pretty', args=None):
+        client = mock.MagicMock()
+        client.get_cluster_resources.return_value = resources
+        client.get_nodes.return_value = capacity_nodes()
+        client.check_capability.side_effect = lambda token: token in CAPACITY_TOKENS
+        with mock.patch.object(node_cmd, '_capacity_now', return_value=CAPACITY_NOW):
+            return CliRunner().invoke(
+                node_cmd.node, ['capacity'] + (args or []),
+                obj={'CLIENT': client, 'OUTPUT': output}, catch_exceptions=False)
+
+    def _resources(self, **extra):
+        resources = capacity_current_resources()
+        for u in resources['per_node']:
+            resources['per_node'][u].update(HELD_NODE_KEYS)
+        resources.update(extra)
+        return resources
+
+    def test_simple_keys_keep_their_positions(self):
+        # Scripts read simple output by position, so the held figures are
+        # appended and the first columns never move.
+        self.assertEqual(SIMPLE_KEYS_BEFORE_HELD, list(node_cmd.CAPACITY_SIMPLE_KEYS[:24]))
+        self.assertEqual(['cpu_held', 'ram_held_mb', 'disk_held_gb'], list(node_cmd.CAPACITY_SIMPLE_KEYS[24:]))
+
+    def test_held_figures_in_simple_output(self):
+        lines = self._capacity(self._resources(), output='simple').output.splitlines()
+        self.assertEqual(['cpu_held', 'ram_held_mb', 'disk_held_gb'], lines[0].split(',')[-3:])
+        self.assertEqual(['6', '2048', '30'], lines[1].split(',')[-3:])
+
+    def test_held_figures_in_pretty_tables(self):
+        output = self._capacity(self._resources()).output
+        self.assertEqual('6', _table_rows(output, CPU_HEADING)[0][2])
+        self.assertEqual('2048', _table_rows(output, 'Memory (MB):')[0][2])
+        self.assertEqual('30', _table_rows(output, 'Disk (GB):')[0][2])
+
+    def test_displaced_holds_count(self):
+        displaced = {'count': 2, 'degraded': False, 'holds': [
+            {'hold': 'h1', 'claim': 'c1', 'namespace': 'banana', 'cpus': 4, 'memory_mb': 8192, 'disk_gb': 50,
+             'left_node': 'n4', 'node': ''},
+            {'hold': 'h2', 'claim': 'c2', 'namespace': 'apple', 'cpus': 1, 'memory_mb': 1024, 'disk_gb': 5,
+             'left_node': 'n4', 'node': ''}]}
+        output = self._capacity(self._resources(displaced_holds=displaced)).output
+        self.assertIn('Displaced holds: 2.', output)
+        self.assertIn('h1 (claim c1, namespace banana): 4 vCPUs, 8192 MB RAM, 50 GB disk, left node n4', output)
+        simple = self._capacity(self._resources(displaced_holds=displaced), output='simple').output
+        self.assertIn('cluster_holds,displaced_holds_count,2', simple.splitlines())
+        self.assertIn('displaced_hold,h2,c2,apple,1,1024,5,n4', simple.splitlines())
+
+    def test_no_displaced_holds(self):
+        displaced = {'count': 0, 'degraded': False, 'holds': []}
+        self.assertIn('Displaced holds: none', self._capacity(self._resources(displaced_holds=displaced)).output)
+
+    def test_degraded_displaced_holds_are_unknown_not_zero(self):
+        displaced = {'count': 0, 'degraded': True, 'holds': []}
+        output = self._capacity(self._resources(displaced_holds=displaced)).output
+        self.assertIn('Displaced holds: unknown.', output)
+        self.assertNotIn('Displaced holds: none', output)
+        simple = self._capacity(self._resources(displaced_holds=displaced), output='simple').output.splitlines()
+        self.assertIn('cluster_holds,displaced_holds_count,unknown', simple)
+        self.assertIn('cluster_holds,displaced_holds_degraded,True', simple)
+        self.assertNotIn('cluster_holds,displaced_holds_count,0', simple)
+
+    def test_no_overbooked_nodes(self):
+        output = self._capacity(self._resources(overbooked_nodes=[])).output
+        self.assertIn('Overbooked nodes: none', output)
+
+    def test_overbooked_nodes_list_node_and_dimensions(self):
+        overbooked = [{'node_uuid': _uuid(3), 'dimensions': ['memory_mb', 'disk_gb']}]
+        output = self._capacity(self._resources(overbooked_nodes=overbooked)).output
+        self.assertIn('sf-3 (%s): memory_mb, disk_gb' % _uuid(3), output)
+        simple = self._capacity(self._resources(overbooked_nodes=overbooked), output='simple').output
+        self.assertIn('overbooked_node,%s,sf-3,memory_mb;disk_gb' % _uuid(3), simple.splitlines())
+
+    def test_older_server_without_any_of_the_keys(self):
+        for output in ['pretty', 'simple']:
+            result = self._capacity(capacity_current_resources(), output=output)
+            self.assertEqual(0, result.exit_code)
+            self.assertNotIn('Displaced', result.output)
+            self.assertNotIn('Overbooked', result.output)
+            self.assertNotIn('cluster_holds', result.output)
+            self.assertNotIn('overbooked_node', result.output)
+        simple = self._capacity(capacity_current_resources(), output='simple').output.splitlines()
+        self.assertEqual(['n/a', 'n/a', 'n/a'], simple[1].split(',')[-3:])
+        pretty = self._capacity(capacity_current_resources()).output
+        self.assertEqual('n/a', _table_rows(pretty, CPU_HEADING)[0][2])
+
+    def test_one_node_view_has_no_cluster_sections(self):
+        resources = self._resources(overbooked_nodes=[], displaced_holds={'count': 0, 'degraded': False, 'holds': []})
+        output = self._capacity(resources, args=['sf-2']).output
+        self.assertNotIn('Overbooked', output)
+        self.assertNotIn('Displaced', output)

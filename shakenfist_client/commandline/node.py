@@ -201,9 +201,12 @@ def node_resources(ctx, node=None):
         print(json.dumps(event.get('extra'), indent=4, sort_keys=True))
 
 
-# Every per_node key of /admin/resources, in the order the server publishes
-# them, which is the column order of simple output. Scripts read that output
-# by position, so a key is only ever appended here, never inserted.
+# Every per_node key of /admin/resources, and the column order of simple
+# output. Scripts read that output by position, so this tuple is append-only: a
+# new key goes on the end, and never where the server happens to publish it.
+# That is why the held figures sit last here although the server publishes
+# cpu_held between cpu_committed and cpu_available. Do not re-sort the tuple to
+# match the server: that silently reorders every script's columns.
 CAPACITY_SIMPLE_KEYS = (
     'cpu_max_per_instance', 'cpu_schedulable', 'cpu_reservation_clamped',
     'memory_reservation_clamped', 'cpu_committed_row_present', 'cpu_limit',
@@ -211,7 +214,7 @@ CAPACITY_SIMPLE_KEYS = (
     'cpu_available', 'cpu_load_1', 'cpu_load_5', 'cpu_load_15',
     'memory_reserved_mb', 'ram_max_per_instance', 'ram_max', 'ram_committed',
     'ram_available', 'disk_available', 'disk_limit_gb', 'disk_committed_gb',
-    'instances_total', 'instances_active')
+    'instances_total', 'instances_active', 'cpu_held', 'ram_held_mb', 'disk_held_gb')
 
 # Why a hypervisor is missing from per_node, from a server too old to say.
 # Its response cannot tell a queue too long from metrics stale or absent, so
@@ -323,7 +326,7 @@ def _capacity_not_reported(nodes, per_node):
 def _capacity_pretty_tables(per_node, order, names, degraded):
     print('CPU (vCPUs; * marks what the scheduler admits against):')
     x = PrettyTable()
-    x.field_names = ['node', 'committed', 'measured', 'limit', 'hard max', 'available',
+    x.field_names = ['node', 'committed', 'held', 'measured', 'limit', 'hard max', 'available',
                      'schedulable', 'load 1/5/15', 'notes']
     x.align = 'l'
     for u in order:
@@ -335,6 +338,7 @@ def _capacity_pretty_tables(per_node, order, names, degraded):
         binding = set() if degraded else _capacity_binding_cpu(n)
         x.add_row([names.get(u, u),
                    _capacity_cpu_cell(n, 'cpu_committed', binding),
+                   util.render_optional(n, 'cpu_held'),
                    _capacity_cpu_cell(n, 'cpu_measured', binding),
                    _capacity_cpu_cell(n, 'cpu_limit', binding),
                    _capacity_cpu_cell(n, 'cpu_hard_max', binding),
@@ -349,12 +353,14 @@ def _capacity_pretty_tables(per_node, order, names, degraded):
 
     print('Memory (MB):')
     x = PrettyTable()
-    x.field_names = ['node', 'committed', 'available', 'max', 'reserved', 'max per instance', 'notes']
+    x.field_names = ['node', 'committed', 'held', 'available', 'max', 'reserved', 'max per instance',
+                     'notes']
     x.align = 'l'
     for u in order:
         n = per_node[u]
         x.add_row([names.get(u, u),
                    util.render_optional(n, 'ram_committed'),
+                   util.render_optional(n, 'ram_held_mb'),
                    util.render_optional(n, 'ram_available'),
                    util.render_optional(n, 'ram_max'),
                    util.render_optional(n, 'memory_reserved_mb'),
@@ -365,12 +371,13 @@ def _capacity_pretty_tables(per_node, order, names, degraded):
 
     print('Disk (GB):')
     x = PrettyTable()
-    x.field_names = ['node', 'committed', 'limit', 'available', 'notes']
+    x.field_names = ['node', 'committed', 'held', 'limit', 'available', 'notes']
     x.align = 'l'
     for u in order:
         n = per_node[u]
         x.add_row([names.get(u, u),
                    util.render_optional(n, 'disk_committed_gb'),
+                   util.render_optional(n, 'disk_held_gb'),
                    util.render_optional(n, 'disk_limit_gb'),
                    util.render_optional(n, 'disk_available'),
                    _capacity_notes(n, degraded, available_key='disk_available')])
@@ -493,6 +500,49 @@ def _capacity_pretty_ledger(ledger):
         print('not yet guarded against the cluster total.')
 
 
+def _capacity_displaced(resources):
+    """The displaced_holds mapping, or None from a server which does not send it."""
+    value = resources.get('displaced_holds')
+    return value if isinstance(value, dict) else None
+
+
+def _capacity_overbooked(resources):
+    """The overbooked_nodes list, or None from a server which does not send it."""
+    value = resources.get('overbooked_nodes')
+    return value if isinstance(value, list) else None
+
+
+def _capacity_pretty_held(resources, names):
+    displaced = _capacity_displaced(resources)
+    overbooked = _capacity_overbooked(resources)
+    if displaced is not None:
+        print()
+        # A failed read arrives as a count of zero, which must not be shown as
+        # the reassuring answer.
+        if displaced.get('degraded'):
+            print('Displaced holds: unknown. The scheduler could not read them, so this is not a zero.')
+        elif not displaced.get('count'):
+            print('Displaced holds: none')
+        else:
+            print('Displaced holds: %s. Each is booked on no node, because its node left the cluster,'
+                  % displaced['count'])
+            print('so it defends nothing and is never re-booked.')
+            for hold in displaced.get('holds', []):
+                print('    %s (claim %s, namespace %s): %s vCPUs, %s MB RAM, %s GB disk, left node %s'
+                      % tuple(util.render_optional(hold, k) for k in (
+                          'hold', 'claim', 'namespace', 'cpus', 'memory_mb', 'disk_gb', 'left_node')))
+    if overbooked is not None:
+        print()
+        if not overbooked:
+            print('Overbooked nodes: none')
+        else:
+            print('Overbooked nodes (used plus held exceeds a limit):')
+            for entry in overbooked:
+                uuid = entry.get('node_uuid', 'n/a')
+                print('    %s (%s): %s' % (names.get(uuid, uuid), uuid,
+                                           ', '.join(str(d) for d in entry.get('dimensions', []))))
+
+
 def _capacity_pretty(resources, per_node, nodes, names, order, filtered, excluded, ledger):
     total = resources.get('total', {})
     if total.get('capacity_degraded'):
@@ -515,6 +565,7 @@ def _capacity_pretty(resources, per_node, nodes, names, order, filtered, exclude
           % (util.render_optional(total, 'cpu_available'), util.render_optional(total, 'ram_available')))
     _capacity_pretty_not_reported(excluded, _capacity_not_reported(nodes, per_node))
     _capacity_pretty_ledger(ledger)
+    _capacity_pretty_held(resources, names)
 
 
 def _capacity_simple_not_reported(excluded, missing):
@@ -539,6 +590,31 @@ def _capacity_simple_ledger(ledger):
         print('cluster_capacity,%s,%s' % (key, util.render_optional(ledger, key)))
 
 
+def _capacity_simple_held(resources, names):
+    displaced = _capacity_displaced(resources)
+    overbooked = _capacity_overbooked(resources)
+    if displaced is not None:
+        print()
+        print('cluster_holds,key,value')
+        degraded = bool(displaced.get('degraded'))
+        # Unknown rather than the zero a failed read arrives as.
+        print('cluster_holds,displaced_holds_count,%s' % ('unknown' if degraded else displaced.get('count', 'n/a')))
+        print('cluster_holds,displaced_holds_degraded,%s' % degraded)
+        if not degraded and displaced.get('holds'):
+            print()
+            print('displaced_hold,hold,claim,namespace,cpus,memory_mb,disk_gb,left_node')
+            for hold in displaced['holds']:
+                print('displaced_hold,%s' % ','.join(str(util.render_optional(hold, k)) for k in (
+                    'hold', 'claim', 'namespace', 'cpus', 'memory_mb', 'disk_gb', 'left_node')))
+    if overbooked is not None:
+        print()
+        print('overbooked_node,node_uuid,name,dimensions')
+        for entry in overbooked:
+            uuid = entry.get('node_uuid', 'n/a')
+            print('overbooked_node,%s,%s,%s' % (uuid, names.get(uuid, uuid),
+                                                ';'.join(str(d) for d in entry.get('dimensions', []))))
+
+
 def _capacity_simple(resources, per_node, nodes, names, order, filtered, excluded, ledger):
     degraded = util.render_optional(resources.get('total', {}), 'capacity_degraded')
     print(','.join(('name', 'uuid', 'capacity_degraded') + CAPACITY_SIMPLE_KEYS))
@@ -552,6 +628,7 @@ def _capacity_simple(resources, per_node, nodes, names, order, filtered, exclude
 
     _capacity_simple_not_reported(excluded, _capacity_not_reported(nodes, per_node))
     _capacity_simple_ledger(ledger)
+    _capacity_simple_held(resources, names)
 
 
 @node.command(name='capacity',
@@ -567,6 +644,8 @@ def _capacity_simple(resources, per_node, nodes, names, order, filtered, exclude
                     'omitted. A server too old to give reasons gets one sentence naming both possible '
                     'causes. The cluster claims ledger follows, for the whole cluster only; a server '
                     'without the cluster-capacity capability has no ledger, and none is printed. '
+                    'Held room (booked but not yet used) is shown beside committed, and displaced holds '
+                    'and overbooked nodes follow the ledger when the server sends them. '
                     'Simple output carries every figure the server sends, one row per node, then the '
                     'not reported hypervisors and the ledger as sections. JSON output is the server\'s '
                     'own response, keyed by node UUID.'))
