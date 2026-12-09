@@ -23,6 +23,7 @@ from shakenfist_client.commandline import label
 from shakenfist_client.commandline import namespace
 from shakenfist_client.commandline import network
 from shakenfist_client.commandline import node
+from shakenfist_client.commandline import placement
 
 
 LOG = logs.setup_console(__name__)
@@ -325,6 +326,7 @@ cli.add_command(auth.logout)
 cli.add_command(namespace.namespace)
 cli.add_command(network.network)
 cli.add_command(node.node)
+cli.add_command(placement.placement)
 cli.add_command(version)
 
 
