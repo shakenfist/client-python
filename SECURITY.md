@@ -85,9 +85,9 @@ client than print. For example:
   it -- a command line other processes can see, an environment
   variable, a file not created `0o600`, or debug or error output.
   Which credentials those are, and where the client keeps them, is in
-  [docs/human-login.md](https://github.com/shakenfist/client-python/blob/main/docs/human-login.md)
+  [docs/human-login.md](https://github.com/shakenfist/client-python/blob/develop/docs/human-login.md)
   and
-  [docs/namespace-keys.md](https://github.com/shakenfist/client-python/blob/main/docs/namespace-keys.md);
+  [docs/namespace-keys.md](https://github.com/shakenfist/client-python/blob/develop/docs/namespace-keys.md);
 * a login flow letting something other than the person logging in
   collect the code or the token: the loopback redirect of the
   authorization code flow, or the device flow's polling;

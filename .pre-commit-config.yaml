@@ -33,12 +33,9 @@ repos:
       # raises the entry too -- a one-line diff a reviewer cannot
       # scroll past. It runs before the tox hooks below because it
       # takes well under a second.
-      #
-      # The same script also ratchets long comment blocks, against
-      # tools/comment-block-baseline. That file is absent here, which
-      # the script reads as the comment pass not being adopted: it
-      # counts the oversize blocks it finds, reports the number and
-      # passes. Writing the baseline is what turns the pass on.
+      # It also ratchets long comment blocks against
+      # tools/comment-block-baseline, and only counts them while that
+      # file is absent; see docs/development.md.
       - id: source-size-ratchet
         name: source size ratchet
         # python3 rather than relying on the copy's executable bit,

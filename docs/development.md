@@ -16,7 +16,7 @@ dispatched (a "please retest" comment dispatches it through
 | Check paths | Decides whether the change touches anything outside `docs/` and `mkdocs.yml`. A documentation-only change skips the two jobs below. |
 | `sanity_checks` | flake8 on the changed files, an install of the requirements, and the unit tests (`tox -epy3`). |
 | Smoke cluster | Deploys a single-node Shaken Fist cluster with this change's client and the server from shakenfist `develop`, through `smoke-cluster.yml` in shakenfist/actions, and runs the smoke suite against it. |
-| Source size ratchet | Checks every source file against `tools/source-size-baseline`, so a file that is already over 1,500 lines cannot grow without the change saying so. See [below](#source-size). |
+| Source size ratchet | Checks every source file against `tools/source-size-baseline`, so a file that is already over 1,500 lines cannot grow without the change saying so, and counts comment blocks over 15 lines. See [below](#source-size). |
 | Automated reviewer | Reviews the pull request once the sanity checks pass. Pull requests only, and advisory. |
 | Can enqueue, Can merge | The checks the merge queue requires, described below. |
 
@@ -62,6 +62,15 @@ shakenfist/development, and the 1,500-line threshold is a constant in
 it rather than a flag so that one review of the template is a review
 of every copy. Change it there and re-sync, rather than editing this
 copy.
+
+The same script also ratchets runs of line comments longer than 15
+lines, as a per-file total and longest block, against
+`tools/comment-block-baseline`. This repository has not adopted that
+half: with no comment baseline the check only notes how many oversize
+blocks there are, and passes. `--report` lists them. `--init comments`
+writes the comment baseline and turns enforcement on, and so does a
+bare `--init`, which writes both baselines; to regenerate the length
+baseline alone, use `--init length`.
 
 ## Merging
 

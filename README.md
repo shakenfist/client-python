@@ -77,3 +77,4 @@ operator has configured one.
 - [ARCHITECTURE.md](https://github.com/shakenfist/client-python/blob/develop/ARCHITECTURE.md) -- project structure and key components
 - [AGENTS.md](https://github.com/shakenfist/client-python/blob/develop/AGENTS.md) -- guide for AI agents working on this codebase
 - [RELEASE-SETUP.md](https://github.com/shakenfist/client-python/blob/develop/RELEASE-SETUP.md) -- one-time release infrastructure setup
+- [SECURITY.md](https://github.com/shakenfist/client-python/blob/develop/SECURITY.md) -- how to report a vulnerability privately, and what is in scope for this client
