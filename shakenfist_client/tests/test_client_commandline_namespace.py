@@ -944,3 +944,204 @@ class NamespaceShowKeysTestCase(testtools.TestCase):
         self.assertEqual(self.DETAIL, json.loads(result.output)['key_details'])
         result, _ = self._invoke('json', capable=False)
         self.assertNotIn('key_details', json.loads(result.output))
+
+
+# Shaped like the server's hold_example: the node and instance of an
+# unconsumed hold booked on a node are both empty strings, not nulls.
+HOLD = {
+    'uuid': 'a-hold',
+    'claim_uuid': 'a-claim',
+    'namespace': 'testspace',
+    'cpus': 4,
+    'memory_mb': 8192,
+    'disk_gb': 50,
+    'node_uuid': 'a-node',
+    'displaced_from': '',
+    'instance_uuid': '',
+    'created_at': 1755213600.0,
+    'updated_at': 1755213600.0,
+}
+
+
+class ClaimHoldCommandTestCase(testtools.TestCase):
+    """Tests for ``sf-client namespace claim hold``."""
+
+    def _invoke(self, args, output='pretty', incapable=False):
+        client = mock.MagicMock()
+        client.get_namespace_claim_holds.return_value = [HOLD]
+        client.book_namespace_claim_holds.return_value = [HOLD]
+        client.release_namespace_claim_hold.return_value = HOLD
+        if incapable:
+            for verb in ('get_namespace_claim_holds',
+                         'book_namespace_claim_holds',
+                         'release_namespace_claim_hold'):
+                getattr(client, verb).side_effect = apiclient.IncapableException(
+                    'no shape holds')
+
+        result = CliRunner().invoke(
+            namespace_cmd.namespace, ['claim', 'hold'] + args,
+            obj={'CLIENT': client, 'OUTPUT': output},
+            catch_exceptions=False)
+        return result, client
+
+    def _booked_shapes(self, *specs):
+        args = ['book', 'testspace', 'a-claim']
+        for spec in specs:
+            args += ['--shape', spec]
+        result, client = self._invoke(args)
+        self.assertEqual(0, result.exit_code, result.output)
+        return client.book_namespace_claim_holds.call_args.args[2]
+
+    def test_a_shape_is_coerced_to_the_integers_the_schema_types(self):
+        # The values arrive from the command line as strings, and the
+        # server's shape schema types every one of these keys as an
+        # integer, so a shape sent on uncoerced is a 400.
+        shapes = self._booked_shapes('cpus=4,memory=8192,disk=200,count=3')
+        self.assertEqual([{'cpus': 4, 'memory': 8192, 'disk': 200,
+                           'count': 3}], shapes)
+        for value in shapes[0].values():
+            self.assertIsInstance(value, int)
+
+    def test_a_shape_may_name_only_some_of_the_keys(self):
+        self.assertEqual([{'cpus': 2, 'memory': 1024}],
+                         self._booked_shapes('cpus=2,memory=1024'))
+
+    def test_a_repeated_shape_books_a_list_of_shapes(self):
+        self.assertEqual(
+            [{'cpus': 4, 'memory': 8192}, {'cpus': 1, 'memory': 512}],
+            self._booked_shapes('cpus=4,memory=8192', 'cpus=1,memory=512'))
+
+    def test_an_unknown_key_is_refused_and_names_the_ones_that_exist(self):
+        # Refused locally rather than forwarded: the server refuses it too,
+        # but without saying what could have been written instead.
+        result, client = self._invoke(
+            ['book', 'testspace', 'a-claim', '--shape', 'cpu=4,memory=8192'])
+        self.assertEqual(2, result.exit_code)
+        self.assertIn('cpu is not a shape key', result.output)
+        self.assertIn('cpus, memory, disk, count', result.output)
+        self.assertIn('--shape', result.output)
+        client.book_namespace_claim_holds.assert_not_called()
+
+    def test_a_malformed_element_is_refused_rather_than_dropped(self):
+        for spec in ('cpus=4,memory', 'cpus', '', 'cpus=4,memory=8192,'):
+            result, client = self._invoke(
+                ['book', 'testspace', 'a-claim', '--shape', spec])
+            self.assertEqual(2, result.exit_code, spec)
+            self.assertIn('should be key=value', result.output)
+            client.book_namespace_claim_holds.assert_not_called()
+
+    def test_a_value_which_is_not_an_integer_is_refused(self):
+        for spec in ('cpus=four,memory=8192', 'cpus=4,memory=8.5',
+                     'cpus=4,memory=', 'count=0x3,cpus=1'):
+            result, client = self._invoke(
+                ['book', 'testspace', 'a-claim', '--shape', spec])
+            self.assertEqual(2, result.exit_code, spec)
+            self.assertIn('is not an integer', result.output)
+            client.book_namespace_claim_holds.assert_not_called()
+
+    def test_booking_nothing_is_a_usage_error(self):
+        result, client = self._invoke(['book', 'testspace', 'a-claim'])
+        self.assertEqual(2, result.exit_code)
+        self.assertIn('Name at least one --shape', result.output)
+        client.book_namespace_claim_holds.assert_not_called()
+
+    def test_book_renders_the_holds_it_booked(self):
+        result, _ = self._invoke(
+            ['book', 'testspace', 'a-claim', '--shape', 'cpus=4,memory=8192'],
+            output='simple')
+        self.assertEqual(0, result.exit_code, result.output)
+        lines = result.output.splitlines()
+        self.assertEqual(','.join(namespace_cmd.HOLD_COLUMNS), lines[0])
+        self.assertEqual(['a-hold', '4', '8192', '50', 'a-node', '', ''],
+                         lines[1].split(','))
+
+    def test_list_asks_the_server_for_the_claim_s_holds(self):
+        result, client = self._invoke(
+            ['list', 'testspace', 'a-claim'], output='simple')
+        self.assertEqual(0, result.exit_code, result.output)
+        client.get_namespace_claim_holds.assert_called_once_with(
+            'testspace', 'a-claim')
+        self.assertIn('a-hold,4,8192,50,a-node,,', result.output)
+
+    def test_list_pretty_names_its_columns(self):
+        result, _ = self._invoke(['list', 'testspace', 'a-claim'])
+        self.assertEqual(0, result.exit_code, result.output)
+        header = result.output.splitlines()[1]
+        self.assertEqual(namespace_cmd.HOLD_COLUMNS,
+                         [cell.strip() for cell in header.strip('|').split('|')])
+
+    def test_list_json_is_the_payload(self):
+        result, _ = self._invoke(['list', 'testspace', 'a-claim'],
+                                 output='json')
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual([HOLD], json.loads(result.output))
+
+    def test_a_claim_holding_nothing_lists_a_header_and_no_rows(self):
+        # An empty listing is a different answer from a claim which does
+        # not exist, so it renders as a listing with no rows rather than
+        # as an error.
+        client = mock.MagicMock()
+        client.get_namespace_claim_holds.return_value = []
+        result = CliRunner().invoke(
+            namespace_cmd.namespace,
+            ['claim', 'hold', 'list', 'testspace', 'a-claim'],
+            obj={'CLIENT': client, 'OUTPUT': 'simple'},
+            catch_exceptions=False)
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual([','.join(namespace_cmd.HOLD_COLUMNS)],
+                         result.output.splitlines())
+
+    def test_release_names_the_hold_and_shows_what_it_gave_back(self):
+        result, client = self._invoke(
+            ['release', 'testspace', 'a-claim', 'a-hold'], output='simple')
+        self.assertEqual(0, result.exit_code, result.output)
+        client.release_namespace_claim_hold.assert_called_once_with(
+            'testspace', 'a-claim', 'a-hold')
+        self.assertIn('a-hold,4,8192,50,a-node,,', result.output)
+
+    def test_release_json_is_the_payload(self):
+        result, _ = self._invoke(
+            ['release', 'testspace', 'a-claim', 'a-hold'], output='json')
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual([HOLD], json.loads(result.output))
+
+    def test_an_incapable_server_exits_1_on_every_hold_command(self):
+        for args in (['list', 'testspace', 'a-claim'],
+                     ['book', 'testspace', 'a-claim', '--shape',
+                      'cpus=4,memory=8192'],
+                     ['release', 'testspace', 'a-claim', 'a-hold']):
+            result, _ = self._invoke(args, incapable=True)
+            self.assertEqual(1, result.exit_code, args)
+            self.assertEqual('no shape holds\n', result.output)
+
+    def test_the_claim_listing_still_lists_claims(self):
+        # The hold listing and the claim listing are both spelled "list",
+        # which is why holds are a sub-group: registered on the claim
+        # group directly, one would have replaced the other.
+        client = mock.MagicMock()
+        client.get_namespace_claims.return_value = [CLAIM]
+        result = CliRunner().invoke(
+            namespace_cmd.namespace, ['claim', 'list', 'testspace'],
+            obj={'CLIENT': client, 'OUTPUT': 'simple'},
+            catch_exceptions=False)
+        self.assertEqual(0, result.exit_code, result.output)
+        client.get_namespace_claims.assert_called_once_with('testspace')
+        self.assertEqual(','.join(namespace_cmd.CLAIM_COLUMNS),
+                         result.output.splitlines()[0])
+
+    def test_claim_create_and_update_take_no_shape(self):
+        # Shapes are booked against a claim which exists, not folded into
+        # its create: booking is a transaction of its own, and a command
+        # making two API calls has nothing to repair a half-done one with.
+        for command in ('create', 'update'):
+            params = namespace_cmd.claim.commands[command].params
+            self.assertEqual(
+                [], [p.name for p in params if p.name == 'shape'], command)
+
+    def test_the_stale_audit_event_sentence_is_gone(self):
+        # The server refuses a placement which would exceed a claim
+        # (CLAIM_ENFORCEMENT_HARD), so help which said it was recorded
+        # instead told an operator the opposite of what happens.
+        help_text = namespace_cmd.claim.commands['create'].help
+        self.assertNotIn('audit event rather than refused', help_text)
+        self.assertIn('refused', help_text)
