@@ -35,44 +35,45 @@ wide one, because a row across all three dimensions does not fit a
 terminal and defeats reading the CPU columns against each other. Every
 table leads with the node name. This is real output (from the fixture the
 tests use, so the node names are made up), against a server which sends
-both the exclusion reasons and the claims ledger:
+both the exclusion reasons and the claims ledger, and with 6 vCPUs, 2048 MB
+and 30 GB held on sf-1:
 
 ```
 CPU (vCPUs; * marks what the scheduler admits against):
-+--------------------------------------+-----------+----------+-------+----------+-----------+-------------+--------------------+-----------------+
-| node                                 | committed | measured | limit | hard max | available | schedulable | load 1/5/15        | notes           |
-+--------------------------------------+-----------+----------+-------+----------+-----------+-------------+--------------------+-----------------+
-| sf-1                                 | 24*       | 18       | 90*   | 90.0     | 66.0      | 30          | 2.41 / 2.13 / 1.87 |                 |
-| sf-2                                 | 1         | 2*       | 3*    | 3.0      | 1.0       | 1           | 0.9 / 0.8 / 0.7    | cpu clamped     |
-| sf-3                                 | 0         | 6*       | -     | 90.0*    | 84.0      | 30          | 2.41 / 2.13 / 1.87 | no capacity row |
-| sf-4                                 | 72*       | 64       | 60*   | 60.0     | -12.0     | 30          | 21.3 / 19.8 / 18.2 | over limit      |
-| sf-5                                 | n/a       | 10       | n/a   | 90.0     | 80.0      | 30          | 0.5 / 0.4 / 0.3    |                 |
-| 00000000-0000-4000-8000-000000000099 | 4*        | 4*       | 90*   | 90.0     | 86.0      | 30          | 2.41 / 2.13 / 1.87 |                 |
-+--------------------------------------+-----------+----------+-------+----------+-----------+-------------+--------------------+-----------------+
++--------------------------------------+-----------+------+----------+-------+----------+-----------+-------------+--------------------+-----------------+
+| node                                 | committed | held | measured | limit | hard max | available | schedulable | load 1/5/15        | notes           |
++--------------------------------------+-----------+------+----------+-------+----------+-----------+-------------+--------------------+-----------------+
+| sf-1                                 | 24*       | 6    | 18       | 90*   | 90.0     | 66.0      | 30          | 2.41 / 2.13 / 1.87 |                 |
+| sf-2                                 | 1         | 0    | 2*       | 3*    | 3.0      | 1.0       | 1           | 0.9 / 0.8 / 0.7    | cpu clamped     |
+| sf-3                                 | 0         | 0    | 6*       | -     | 90.0*    | 84.0      | 30          | 2.41 / 2.13 / 1.87 | no capacity row |
+| sf-4                                 | 72*       | 0    | 64       | 60*   | 60.0     | -12.0     | 30          | 21.3 / 19.8 / 18.2 | over limit      |
+| sf-5                                 | n/a       | n/a  | 10       | n/a   | 90.0     | 80.0      | 30          | 0.5 / 0.4 / 0.3    |                 |
+| 00000000-0000-4000-8000-000000000099 | 4*        | 0    | 4*       | 90*   | 90.0     | 86.0      | 30          | 2.41 / 2.13 / 1.87 |                 |
++--------------------------------------+-----------+------+----------+-------+----------+-----------+-------------+--------------------+-----------------+
 
 Memory (MB):
-+--------------------------------------+-----------+-----------+----------+----------+------------------+-----------------+
-| node                                 | committed | available | max      | reserved | max per instance | notes           |
-+--------------------------------------+-----------+-----------+----------+----------+------------------+-----------------+
-| sf-1                                 | 40960     | 344064    | 393216.0 | 8192     | 81920            |                 |
-| sf-2                                 | 2048      | 1024      | 16384.0  | 14336    | 1024             | memory clamped  |
-| sf-3                                 | 0         | 380928    | 393216.0 | 8192     | 81920            | no capacity row |
-| sf-4                                 | 405504    | -12288    | 393216.0 | 8192     | 81920            | over limit      |
-| sf-5                                 | 40960     | 344064    | 393216.0 | 8192     | 81920            |                 |
-| 00000000-0000-4000-8000-000000000099 | 40960     | 344064    | 393216.0 | 8192     | 81920            |                 |
-+--------------------------------------+-----------+-----------+----------+----------+------------------+-----------------+
++--------------------------------------+-----------+------+-----------+----------+----------+------------------+-----------------+
+| node                                 | committed | held | available | max      | reserved | max per instance | notes           |
++--------------------------------------+-----------+------+-----------+----------+----------+------------------+-----------------+
+| sf-1                                 | 40960     | 2048 | 344064    | 393216.0 | 8192     | 81920            |                 |
+| sf-2                                 | 2048      | 0    | 1024      | 16384.0  | 14336    | 1024             | memory clamped  |
+| sf-3                                 | 0         | 0    | 380928    | 393216.0 | 8192     | 81920            | no capacity row |
+| sf-4                                 | 405504    | 0    | -12288    | 393216.0 | 8192     | 81920            | over limit      |
+| sf-5                                 | 40960     | n/a  | 344064    | 393216.0 | 8192     | 81920            |                 |
+| 00000000-0000-4000-8000-000000000099 | 40960     | 0    | 344064    | 393216.0 | 8192     | 81920            |                 |
++--------------------------------------+-----------+------+-----------+----------+----------+------------------+-----------------+
 
 Disk (GB):
-+--------------------------------------+-----------+-------+-----------+-----------------+
-| node                                 | committed | limit | available | notes           |
-+--------------------------------------+-----------+-------+-----------+-----------------+
-| sf-1                                 | 700       | 1900  | 1780.0    |                 |
-| sf-2                                 | 20        | 100   | 80.0      |                 |
-| sf-3                                 | 0         | -     | 1780.0    | no capacity row |
-| sf-4                                 | 1950      | 1900  | -15.0     | over limit      |
-| sf-5                                 | n/a       | n/a   | 1780.0    |                 |
-| 00000000-0000-4000-8000-000000000099 | 700       | 1900  | 1780.0    |                 |
-+--------------------------------------+-----------+-------+-----------+-----------------+
++--------------------------------------+-----------+------+-------+-----------+-----------------+
+| node                                 | committed | held | limit | available | notes           |
++--------------------------------------+-----------+------+-------+-----------+-----------------+
+| sf-1                                 | 700       | 30   | 1900  | 1780.0    |                 |
+| sf-2                                 | 20        | 0    | 100   | 80.0      |                 |
+| sf-3                                 | 0         | 0    | -     | 1780.0    | no capacity row |
+| sf-4                                 | 1950      | 0    | 1900  | -15.0     | over limit      |
+| sf-5                                 | n/a       | n/a  | n/a   | 1780.0    |                 |
+| 00000000-0000-4000-8000-000000000099 | 700       | 0    | 1900  | 1780.0    |                 |
++--------------------------------------+-----------+------+-------+-----------+-----------------+
 
 Total available: 317.0 vCPUs, 1414144 MB RAM
 
@@ -129,6 +130,17 @@ The client copies this arithmetic from the server's scheduler, because
 the response does not say which figure bound. If a payload lacks any of
 the inputs, nothing is marked: a wrong marker sends you to the wrong
 ledger, which is worse than none.
+
+### Held room
+
+Room booked by a shape hold (see [namespace-claims.md](namespace-claims.md))
+is not yet used by any instance, but the server nets it out of what it
+reports as available, so the three tables show it in a `held` column
+immediately after `committed`: `cpu_held` in vCPUs, `ram_held_mb` in MB
+and `disk_held_gb` in GB. A node which looks idle and refuses work may
+simply be holding its room for somebody. Against a server which does not
+send a held figure the column reads `n/a`, and `-` where the server sent
+the key with no value, as for every other figure.
 
 ### Notes
 
@@ -246,6 +258,36 @@ zero. Read it again.
 Neither is ever rendered as zero: a ledger of zeroes says the cluster is
 full, which neither state means.
 
+### Displaced holds and overbooked nodes
+
+Two further answers are cluster-wide, so they follow the claims ledger
+and are left out when a node is named. A server which does not send one
+leaves its line out.
+
+- **Displaced holds** are holds whose node has left the cluster. Each is
+  booked on no node, so it defends nothing, and the server never
+  re-books it. They are listed with their claim, namespace, size and the
+  node they left, or `Displaced holds: none`.
+- **Overbooked nodes** are nodes where used plus held room exceeds a
+  limit, each with the dimensions concerned, or `Overbooked nodes: none`.
+
+```
+Displaced holds: 1. Each is booked on no node, because its node left the cluster,
+so it defends nothing and is never re-booked.
+    00000000-0000-4000-8000-0000000000a1 (claim 00000000-0000-4000-8000-000000000193, namespace ci): 4 vCPUs, 8192 MB RAM, 200 GB disk, left node sf-9
+
+Overbooked nodes (used plus held exceeds a limit):
+    sf-1 (00000000-0000-4000-8000-000000000001): cpus, disk
+```
+
+A **degraded** read of displaced holds is not a zero. When the server
+cannot read them it sends a count of zero together with a degraded flag,
+so a client which printed the count would say "none" about a question
+nobody managed to ask. The client prints `Displaced holds: unknown. The
+scheduler could not read them, so this is not a zero.`; in simple output
+the count column reads `unknown` and the flag is on the next line. Read
+it again before concluding that nothing has been displaced.
+
 ### One node
 
 Naming a node prints its three tables and nothing cluster-wide (no totals,
@@ -266,9 +308,14 @@ length or stale metrics)` instead.
 ### Simple and JSON output
 
 Simple output is one CSV row per node, with every figure the server
-sends in the server's order and `capacity_degraded` repeated on each
-row, so it can be read by position. For a whole-cluster view, two
-sections follow the rows. The first is `not_reported,name,uuid,reason`,
+sends and `capacity_degraded` repeated on each row, so it can be read by
+position. The columns are in a fixed order, not the order the server
+publishes them: the three held figures are **appended** after
+`instances_active` rather than inserted beside the committed figures
+they relate to. Scripts read this output by column, so a new figure goes
+on the end and no existing column moves. Do not expect the held columns
+next to `cpu_committed`. For a whole-cluster view, sections follow the
+rows. The first is `not_reported,name,uuid,reason`,
 one line per missing hypervisor, where the reason is the server's bare
 reason string with no details, or `n/a` when the server sent none (an
 older server, or a node it has no reason for). The second is
@@ -299,11 +346,28 @@ cluster_capacity,unallocated_memory_mb,671744
 cluster_capacity,unallocated_disk_gb,1700
 ```
 
-Naming a node omits both sections. Real output for one node:
+The held answers follow as two more sections, each present only when
+the server sent the answer. A degraded displaced-holds read prints
+`unknown` for the count rather than zero:
 
 ```
-name,uuid,capacity_degraded,cpu_max_per_instance,cpu_schedulable,cpu_reservation_clamped,memory_reservation_clamped,cpu_committed_row_present,cpu_limit,cpu_hard_max,cpu_measured,domains_enumerated_at,cpu_committed,cpu_available,cpu_load_1,cpu_load_5,cpu_load_15,memory_reserved_mb,ram_max_per_instance,ram_max,ram_committed,ram_available,disk_available,disk_limit_gb,disk_committed_gb,instances_total,instances_active
-sf-2,00000000-0000-4000-8000-000000000002,False,32,1,True,True,True,3,3.0,2,1792886390.12,1,1.0,0.9,0.8,0.7,14336,1024,16384.0,2048,1024,80.0,100,20,1,1
+cluster_holds,key,value
+cluster_holds,displaced_holds_count,unknown
+cluster_holds,displaced_holds_degraded,True
+
+overbooked_node,node_uuid,name,dimensions
+```
+
+When displaced holds are readable and present, a
+`displaced_hold,hold,claim,namespace,cpus,memory_mb,disk_gb,left_node`
+section lists them. Each `overbooked_node` row names its dimensions
+separated by `;`.
+
+Naming a node omits all of these sections. Real output for one node:
+
+```
+name,uuid,capacity_degraded,cpu_max_per_instance,cpu_schedulable,cpu_reservation_clamped,memory_reservation_clamped,cpu_committed_row_present,cpu_limit,cpu_hard_max,cpu_measured,domains_enumerated_at,cpu_committed,cpu_available,cpu_load_1,cpu_load_5,cpu_load_15,memory_reserved_mb,ram_max_per_instance,ram_max,ram_committed,ram_available,disk_available,disk_limit_gb,disk_committed_gb,instances_total,instances_active,cpu_held,ram_held_mb,disk_held_gb
+sf-2,00000000-0000-4000-8000-000000000002,False,32,1,True,True,True,3,3.0,2,1792886390.12,1,1.0,0.9,0.8,0.7,14336,1024,16384.0,2048,1024,80.0,100,20,1,1,0,0,0
 ```
 
 JSON output is the server's response unchanged, keyed by node UUID, with

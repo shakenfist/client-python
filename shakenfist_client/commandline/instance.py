@@ -403,6 +403,20 @@ order you specify them being significant.
                     'config drive.'))
 @click.option('-p', '--placement', type=click.STRING,
               help='Force placement of instance on specified node.')
+# A different thing from --placement, and the help says so in as many
+# words: --placement names a node and overrides the scheduler, while
+# --hold names a booking the cluster already made and the scheduler
+# already chose a node for. Naming neither is the ordinary case, and does
+# not mean no hold is used -- a create consumes whichever of the
+# namespace's holds fits it best, if any.
+@click.option('--hold', type=click.STRING,
+              help=('Consume a capacity hold this namespace has already '
+                    'booked, by UUID. The instance is placed on the node '
+                    'that hold is booked on, taking the room booked there '
+                    'rather than competing for room with every other '
+                    'placement. This is not --placement: --placement names '
+                    'a node to force, while a hold is a booking the '
+                    'cluster made and placed.'))
 @click.option('-V', '--videospec', type=click.STRING,
               help='A detailed "videospec" definition of the video configuration.')
 @click.option('--configdrive', type=click.Choice(['openstack-disk', 'none'],
@@ -422,7 +436,7 @@ order you specify them being significant.
 @click.option('--force', is_flag=True, default=False,
               help='Allow very small memory instances.')
 @click.option('-m', '--metadata', type=click.STRING, multiple=True,
-              help='Add key=value pair to instance metadata eg. affinity=\'{"fastdisk":10}\'')
+              help='Add key=value pair to instance metadata eg. affinity=\'{"require_without_tag": ["batch"]}\'')
 @click.option('-s', '--side-channel', type=click.STRING, multiple=True,
               help=('A named side channel which will appear inside the guest as a '
                     'virtio-serial port or vsock device. If not specified, the '
@@ -434,8 +448,8 @@ order you specify them being significant.
 @click.pass_context
 def instance_create(ctx, name=None, cpus=None, memory=None, network=None, floated=None,
                     networkspec=None, disk=None, diskspec=None, sshkey=None, sshkeydata=None,
-                    userdata=None, encodeduserdata=None, placement=None, videospec=None,
-                    namespace=None, bios=True, force=False, configdrive=None,
+                    userdata=None, encodeduserdata=None, placement=None, hold=None,
+                    videospec=None, namespace=None, bios=True, force=False, configdrive=None,
                     no_secure_boot=True, nvram_template=None, metadata=None, side_channel=None,
                     no_side_channels=False):
     if memory < 128 and not force:
@@ -560,6 +574,7 @@ def instance_create(ctx, name=None, cpus=None, memory=None, network=None, floate
 
     kwargs = {
         'force_placement': placement,
+        'hold': hold,
         'namespace': namespace,
         'video': video,
         'uefi': uefi,
@@ -570,9 +585,20 @@ def instance_create(ctx, name=None, cpus=None, memory=None, network=None, floate
         'side_channels': side_channels
     }
 
-    _show_instance(ctx, ctx.obj['CLIENT'].create_instance(
+    try:
+        i = ctx.obj['CLIENT'].create_instance(
             name, cpus, memory, netdefs, diskdefs, sshkey_content,
-            userdata_content, **kwargs))
+            userdata_content, **kwargs)
+    except apiclient.IncapableException as e:
+        # Only reachable when a hold was named: the client raises this
+        # rather than send a hold to a cluster which has never heard of
+        # them and would quietly place the instance anywhere instead. A
+        # create which names no hold cannot raise it, and the show below
+        # is left outside so its own calls are unaffected.
+        print(str(e))
+        sys.exit(1)
+
+    _show_instance(ctx, i)
 
 
 @instance.command(name='delete', help='Delete an instance')

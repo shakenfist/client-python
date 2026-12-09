@@ -10,7 +10,7 @@
 # pull request description why the file should grow rather than split.
 # Comments here are not preserved when the tool rewrites this file.
 
-3569 shakenfist_client/apiclient.py
+3726 shakenfist_client/apiclient.py
 1906 shakenfist_client/commandline/auth.py
-5557 shakenfist_client/tests/test_client_apiclient.py
+5717 shakenfist_client/tests/test_client_apiclient.py
 2434 shakenfist_client/tests/test_client_commandline_auth.py

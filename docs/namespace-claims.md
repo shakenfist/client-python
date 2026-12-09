@@ -9,11 +9,11 @@ the cluster is full.
 Claims are administered with `sf-client namespace claim`, and are
 cluster administrator operations.
 
-> **In the release this API first ships in, exceeding a claim is
-> recorded as an audit event rather than refused.** A claim is
-> accounting, not enforcement. Do not treat it as a quota that will stop
-> a namespace overrunning; treat it as the cluster's record of what the
-> namespace asked to be able to hold.
+> **Exceeding a claim is refused, not merely recorded.** A placement
+> which would take the namespace past its claim is refused, and the
+> refusal names the dimension the claim ran out of. Treat a claim as a
+> limit on what the namespace can place, as well as the cluster's record
+> of what it asked to be able to hold.
 
 ## Creating a claim
 
@@ -157,6 +157,71 @@ The claim's capacity returns to the cluster immediately. Deletion is not
 a soft delete: the row is removed, and the command returns the claim as
 it was immediately before it went.
 
+## Holding room for a shape
+
+A hold is room booked inside a claim, on a particular node, for one
+instance of a stated shape. The point is that a later create of that
+shape has somewhere to go which no other placement can take first: the
+room is charged to the node when the hold is booked, not when the
+instance arrives.
+
+```bash
+# Book room for three instances of one shape and one of another.
+sf-client namespace claim hold book ci <claim-uuid> \
+    --shape 'cpus=4,memory=8192,disk=200,count=3' \
+    --shape 'cpus=16,memory=65536,disk=500'
+
+sf-client namespace claim hold list ci <claim-uuid>
+sf-client namespace claim hold release ci <claim-uuid> <hold-uuid>
+
+# Create an instance into one of the holds.
+sf-client instance create big 4 8192 --namespace ci --hold <hold-uuid> ...
+```
+
+A shape is a comma separated `key=value` list: `cpus` (vCPUs), `memory`
+(megabytes), `disk` (gigabytes, already summed) and `count` (how many of
+that shape, defaulting to one). The units are the claim's own, so a shape
+and a limit are denominated the same way in one command. A `count` is
+expanded into that many identical holds, because a hold is one slot for
+one shape.
+
+Booking is all or nothing: if the claim or the cluster cannot take the
+whole set, nothing is booked. Each shape is placed on the node the
+scheduler would have chosen for it had it been a create. `hold list`
+shows each hold's node, the node it was `displaced from` if it has lost
+its node, and the `instance` which consumed it (empty if none has). A
+hold with no node defends nothing, and the server never re-books it, so
+whoever needs the room has to book it again.
+
+`instance create --hold` places the instance on the node that hold is
+booked on, taking the room booked there. This is not `--placement`,
+which names a node to force: a hold is a booking the cluster made and
+placed. Naming no hold is the ordinary case and does not mean no hold is
+used, because a create consumes whichever of its namespace's holds fits
+it best, if any.
+
+All three hold operations are cluster administration, even though a hold
+hangs off a namespace's claim: room booked for one namespace on a
+particular node is room refused to every other one. A caller who is not
+a cluster administrator is answered with a 401.
+
+### A hold shape takes no affinity
+
+A shape given to a placement query (see
+[placement-query.md](placement-query.md)) may carry an affinity
+document, and a shape given to `hold book` may not: the server refuses it
+with a 400. A hold is booked on a node rather than against a rule, so
+there is nowhere in the booking to keep a document, and the affinity a
+create is filtered against is its own, evaluated when it consumes the
+hold. Moving a shape from a placement query to a booking means dropping
+that key.
+
+Each of the three verbs needs a server which advertises the
+`claim-shape-holds` capability, and so does `instance create` when it is
+given `--hold`. Against an older server they print the client's refusal
+and exit 1, rather than sending a create which would quietly place the
+instance anywhere.
+
 ## What the refusals mean
 
 Claims answer three refusal statuses, and telling them apart matters
@@ -192,6 +257,13 @@ c.get_cluster_claims(coverage_state='expired')  # every namespace
 c.get_namespace_claim('ci', claim['uuid'])
 c.update_namespace_claim('ci', claim['uuid'], expires_in_seconds=86400)
 c.delete_namespace_claim('ci', claim['uuid'])
+
+shape = {'cpus': 4, 'memory': 8192, 'disk': 200, 'count': 3}
+holds = c.book_namespace_claim_holds('ci', claim['uuid'], [shape])
+c.get_namespace_claim_holds('ci', claim['uuid'])
+c.release_namespace_claim_hold('ci', claim['uuid'], holds[0]['uuid'])
+c.create_instance('big', 4, 8192, None, None, None, None,
+                  namespace='ci', hold=holds[0]['uuid'])
 ```
 
 `update_namespace_claim()` sends only the arguments you actually pass,

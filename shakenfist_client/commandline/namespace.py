@@ -580,8 +580,9 @@ Claim aggregate cluster capacity for a namespace.
 A claim declares how much capacity a namespace expects to hold at once.
 The cluster accounts placements in the namespace against it, and will not
 promise capacity it does not have -- so creating a claim can be refused
-when the cluster is full. Note that in this release exceeding a claim is
-recorded as an audit event rather than refused.
+when the cluster is full. A placement which would take the namespace past
+its claim is refused rather than merely recorded, and the refusal names
+the dimension the claim ran out of.
 
 \b
 NAMESPACE: The name of the namespace
@@ -684,4 +685,148 @@ def claim_events(ctx, namespace=None, claim_uuid=None, type=None, limit=None):
         namespace, claim_uuid, event_type=type, limit=limit))
 
 
+# Holds are a sub-group of their own rather than three more commands on
+# the claim group, because a hold listing and a claim listing are both
+# spelled "list" and only one of them can own that name.
+#
+# Booking, listing and releasing holds are all cluster administration
+# operations, even though a hold hangs off a namespace's claim: room
+# booked for one namespace on a particular node is room refused to every
+# other one. The server answers a caller who is not a cluster
+# administrator with a 401.
+@click.group(help='Capacity claim shape hold commands')
+def hold():
+    pass
+
+
+# A hold's node and its instance are each meaningful when empty, so they
+# are columns of their own and are never folded into one status. An empty
+# node means the hold was displaced and now defends nothing, with
+# displaced_from naming the node which owed the room -- which is what
+# whoever decides where to ask for it again has to know, because the
+# server never re-books a displaced hold. An empty instance means nothing
+# has consumed the booking yet.
+HOLD_COLUMNS = ['uuid', 'cpus', 'memory mb', 'disk gb', 'node',
+                'displaced from', 'instance']
+
+
+def _hold_rows(holds):
+    for h in holds:
+        yield [h['uuid'], h['cpus'], h['memory_mb'], h['disk_gb'],
+               h['node_uuid'], h['displaced_from'], h['instance_uuid']]
+
+
+def _show_holds(ctx, holds):
+    """Render holds, which every hold command returns one or more of.
+
+    The fields are indexed directly, as a claim's are: these verbs are
+    gated on the capability which introduced the whole sub-resource, so a
+    server which answers them at all sends every field, and a server which
+    stopped sending one should fail here rather than render a hold as
+    though it were booked on no node.
+    """
+    if ctx.obj['OUTPUT'] == 'json':
+        print(json.dumps(holds, indent=4, sort_keys=True))
+
+    elif ctx.obj['OUTPUT'] == 'pretty':
+        x = PrettyTable()
+        x.field_names = HOLD_COLUMNS
+        for row in _hold_rows(holds):
+            x.add_row([_field(f) for f in row])
+        print(x)
+
+    elif ctx.obj['OUTPUT'] == 'simple':
+        print(','.join(HOLD_COLUMNS))
+        for row in _hold_rows(holds):
+            print(','.join(_field(f) for f in row))
+
+
+@hold.command(name='list',
+              help=('List the shape holds booked against a capacity claim, '
+                    'oldest first.\n\n'
+                    'A claim which has booked nothing lists nothing, which '
+                    'is a different answer from a claim which does not '
+                    'exist.\n\n'
+                    'NAMESPACE:  The name of the namespace\n'
+                    'CLAIM_UUID: The UUID of the claim'))
+@click.argument('namespace', type=click.STRING, shell_complete=_get_namespaces)
+@click.argument('claim_uuid', type=click.STRING, shell_complete=_get_claims)
+@click.pass_context
+def hold_list(ctx, namespace=None, claim_uuid=None):
+    try:
+        holds = ctx.obj['CLIENT'].get_namespace_claim_holds(
+            namespace, claim_uuid)
+    except IncapableException as e:
+        print(str(e))
+        sys.exit(1)
+
+    _show_holds(ctx, holds)
+
+
+@hold.command(name='book',
+              help="""
+Book room inside a capacity claim for a set of shapes, one hold each.
+
+Each shape is placed on the node the scheduler would have chosen for it
+had it been a create, and the room is booked there, so that a later create
+of that shape has somewhere to go which no other placement can take
+first. Booking is all or nothing: a set the claim or the cluster cannot
+take books nothing at all.
+
+A shape takes no affinity document. A hold is booked on a node rather than
+against a rule, and the affinity a create is filtered against is its own,
+evaluated when it consumes the hold.
+
+\b
+NAMESPACE:  The name of the namespace
+CLAIM_UUID: The UUID of the claim
+""")
+@click.argument('namespace', type=click.STRING, shell_complete=_get_namespaces)
+@click.argument('claim_uuid', type=click.STRING, shell_complete=_get_claims)
+@click.option('--shape', 'shape', type=click.STRING, multiple=True,
+              help=util.SHAPE_HELP)
+@click.pass_context
+def hold_book(ctx, namespace=None, claim_uuid=None, shape=None):
+    if not shape:
+        raise click.UsageError('Name at least one --shape to book.', ctx=ctx)
+
+    shapes = [util.parse_shape(s) for s in shape]
+    try:
+        holds = ctx.obj['CLIENT'].book_namespace_claim_holds(
+            namespace, claim_uuid, shapes)
+    except IncapableException as e:
+        print(str(e))
+        sys.exit(1)
+
+    _show_holds(ctx, holds)
+
+
+@hold.command(name='release',
+              help=('Release one shape hold, returning its room to the node '
+                    'and the claim.\n\n'
+                    'The hold is shown as it was immediately before it was '
+                    'released, so the room given back can be accounted for '
+                    'without reading the booking first.\n\n'
+                    'NAMESPACE:  The name of the namespace\n'
+                    'CLAIM_UUID: The UUID of the claim\n'
+                    'HOLD_UUID:  The UUID of the hold'))
+@click.argument('namespace', type=click.STRING, shell_complete=_get_namespaces)
+@click.argument('claim_uuid', type=click.STRING, shell_complete=_get_claims)
+@click.argument('hold_uuid', type=click.STRING)
+@click.pass_context
+def hold_release(ctx, namespace=None, claim_uuid=None, hold_uuid=None):
+    try:
+        h = ctx.obj['CLIENT'].release_namespace_claim_hold(
+            namespace, claim_uuid, hold_uuid)
+    except IncapableException as e:
+        print(str(e))
+        sys.exit(1)
+
+    # The released hold is rendered through the listing's renderer rather
+    # than printed only in JSON, because the room it gave back is the thing
+    # the caller came for and a silent release tells them nothing.
+    _show_holds(ctx, [h])
+
+
+claim.add_command(hold)
 namespace.add_command(claim)

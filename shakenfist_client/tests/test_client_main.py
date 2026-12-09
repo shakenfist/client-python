@@ -537,6 +537,9 @@ class ClientConstructionTestCase(LoggingStateTestCase):
         self.assertEqual(frozenset(['login', 'logout', 'credential']),
                          auth.COMMANDS_WITHOUT_A_CLIENT)
 
+    def test_the_placement_group_is_registered(self):
+        self.assertIn('placement', main.cli.commands)
+
     def test_version_needs_no_cluster(self):
         # It answers from the installed package and never touches one.
         # Resolving a credential for it meant it failed on a host which

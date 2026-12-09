@@ -4,6 +4,7 @@ import re
 import sys
 import time
 
+import click
 from tqdm import tqdm
 
 from shakenfist_client import apiclient
@@ -170,6 +171,75 @@ def spec_boolean(value):
     if value in _API_FALSE:
         return False
     return None
+
+
+# The keys a shape may name, in the order a person describes a machine.
+# Every one of them is typed as an integer by the API's shape schema, which
+# is why parse_shape() knows the set at all -- see its docstring. The
+# vocabulary the API publishes has two more keys which are deliberately not
+# offered here: disk_spec, a list of disks, which cannot be written as one
+# element of a comma separated key=value list, and affinity, a document a
+# capacity hold refuses because a hold is booked on a node rather than
+# against a rule.
+SHAPE_KEYS = ('cpus', 'memory', 'disk', 'count')
+
+# Written once and shared by every command which takes a shape, for the
+# reason API_BOOLEAN_HELP is: a second wording of the same vocabulary is a
+# second thing to correct when the vocabulary changes. The units are stated
+# because they are the claim's own -- limit_memory_mb and limit_disk_gb --
+# so a shape and a limit are denominated the same way in one command.
+SHAPE_HELP = ('A shape, as a comma separated key=value list: cpus (vCPUs), '
+              'memory (in megabytes), disk (in gigabytes, already summed) '
+              'and count (how many of this shape, defaulting to one). May '
+              'be given more than once, once per shape, eg. '
+              '--shape \'cpus=4,memory=8192,disk=200,count=3\'')
+
+
+def parse_shape(spec, param_hint='--shape'):
+    """Read one shape from a comma separated key=value list.
+
+    Returns the shape in the form the API takes it, with every value
+    coerced to the integer the published shape schema types it as. The
+    coercion is the point: a value read from a command line is always a
+    string, and a string where the schema says integer is refused by the
+    server as a malformed request rather than read as the number it spells.
+
+    A malformed element, an unknown key and a value which is not an integer
+    are all refused here rather than sent on. Which keys exist has to be
+    known locally anyway, because that is how this function decides what to
+    coerce, so naming the valid ones in the refusal costs nothing and is a
+    better answer than the server's 400 -- its schema refuses an unknown
+    key too, but it does so without saying what one could have written
+    instead.
+
+    Nothing beyond that is checked. Whether a shape is too large, whether
+    the combination makes sense and whether it would fit are all the
+    server's to answer, and a second opinion here could only disagree with
+    the cluster the shape is actually being asked about.
+    """
+    shape = {}
+    for elem in spec.split(','):
+        s = elem.split('=')
+        if len(s) != 2:
+            raise click.BadParameter(
+                'Error in shape - should be key=value: %s' % elem,
+                param_hint=param_hint)
+
+        key, value = s
+        if key not in SHAPE_KEYS:
+            raise click.BadParameter(
+                '%s is not a shape key: use %s'
+                % (key, ', '.join(SHAPE_KEYS)),
+                param_hint=param_hint)
+
+        try:
+            shape[key] = int(value)
+        except ValueError:
+            raise click.BadParameter(
+                '%s=%s is not an integer' % (key, value),
+                param_hint=param_hint)
+
+    return shape
 
 
 def render_optional(d, key):

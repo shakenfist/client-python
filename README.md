@@ -62,6 +62,9 @@ operator has configured one.
 - [Cluster capacity](https://github.com/shakenfist/client-python/blob/develop/docs/cluster-capacity.md)
   -- reading what each hypervisor has committed and measured, which figure
   the scheduler admits against, and namespace and claim events
+- [The placement query](https://github.com/shakenfist/client-python/blob/develop/docs/placement-query.md)
+  -- asking whether a set of instance shapes would fit now, without
+  creating or reserving anything
 - [Waiting out a transient capacity refusal](https://github.com/shakenfist/client-python/blob/develop/docs/transient-capacity-retry.md)
   -- how the server marks a capacity refusal it expects to pass, and the
   opt-in client retry which waits for it

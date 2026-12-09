@@ -1327,7 +1327,8 @@ class Client:
     def create_instance(self, name, cpus, memory, network, disk, sshkey, userdata,
                         namespace=None, force_placement=None, video=None, uefi=False,
                         configdrive=None, nvram_template=None, secure_boot=False,
-                        metadata=None, side_channels=None, timeout=None):
+                        metadata=None, side_channels=None, timeout=None,
+                        hold=None):
         """Create an instance, optionally waiting for it to be created.
 
         ``timeout`` bounds the whole call -- the dependency retries on the
@@ -1349,7 +1350,44 @@ class Client:
         exists. If that exhausts it, the wait below returns an instance
         still in a transitional state -- see the NOTE there and
         ``docs/transient-capacity-retry.md``.
+
+        ``hold`` names a capacity hold the namespace has already booked,
+        which this instance consumes: it is placed on the node that hold is
+        booked on, taking the room booked there rather than competing for
+        room with every other placement. Naming a hold places on its node or
+        not at all, since there is no fallback to another hold or another
+        node. Leaving it out does not mean no hold is used -- a create
+        consumes whichever of the namespace's holds fits it best, if any --
+        so a caller which does not care which booking it gets names none.
+
+        The hold must belong to the active capacity claim of the namespace
+        the instance is created in; one which does not is a 404, whose body
+        says neither whose hold it is nor whether that UUID exists at all. A
+        hold which exists but cannot be used is a 409 carrying a reason
+        token: ``consumed`` (an instance has already taken it),
+        ``displaced`` (it is booked on no node and defends nothing),
+        ``too_small`` (this instance is larger than the booking on at least
+        one dimension) or ``node_not_a_candidate`` (the node it is booked on
+        was dropped from this instance's candidates for a reason no wait
+        clears). No wait makes any of those usable, so none is transient and
+        none carries a Retry-After; a node dropped by a momentary shortage is
+        a 507 naming the filter stage instead. A refusal which can be tied
+        back to the booking also carries ``hold_retained``, because nothing
+        on the refusal paths releases or consumes a booking and the room
+        stays booked for a retry.
+
+        The hold is only sent when one was passed, so the body an existing
+        caller produces is unchanged and an ordinary create still works
+        against a cluster which has never heard of holds. The capability is
+        checked on exactly the same condition the body is built on, which is
+        what stops a named hold reaching a server which would quietly place
+        the instance anywhere instead.
         """
+        if hold and not self.check_capability('claim-shape-holds'):
+            raise IncapableException(
+                'The API server version you are talking to does not support '
+                'capacity claim shape holds.')
+
         # The videospec's memory is coerced for the reason the diskspec's
         # size is, and is the half that was missed: the CLI's --videospec
         # parser produces a string for every value it reads, so the
@@ -1399,6 +1437,9 @@ class Client:
 
         if force_placement:
             body['placed_on'] = force_placement
+
+        if hold:
+            body['hold'] = hold
 
         # Ensure size is always an int if specified
         clean_disks = []
@@ -2940,6 +2981,122 @@ class Client:
         r = self._request_url(
             'DELETE',
             '/auth/namespaces/' + namespace + '/claims/' + claim_uuid)
+        return r.json()
+
+    def get_namespace_claim_holds(self, namespace, claim_ref):
+        """List the shape holds booked against a capacity claim, oldest first.
+
+        Booking, listing and releasing holds are all cluster administration
+        operations, because room booked for one namespace on a particular
+        node is room refused to every other one. A caller who is not a
+        cluster administrator is refused with a 401, which is a different
+        answer from the capability check below: the first says this caller
+        may not ask, the second that this cluster has no holds to ask about.
+        A namespace or a claim which does not exist is a 404.
+
+        A claim which has booked nothing is an empty list, not a 404. The
+        claim existing and holding nothing is a different fact from the claim
+        not being there, and a caller polling its bookings has to be able to
+        tell the two apart, so the empty list is returned as it arrived
+        rather than flattened into None.
+
+        Each hold names the room it books -- cpus, memory_mb and disk_gb --
+        the claim and namespace it belongs to, and two fields worth reading
+        carefully. An empty node_uuid means the hold is booked on no node and
+        therefore defends nothing: the node it was booked on left the
+        cluster, displaced_from names that node, and the server never
+        re-books a displaced hold, so whoever acts on it decides where to ask
+        for the room again. An empty instance_uuid means the hold has not
+        been consumed; once a create takes it, that key is the instance which
+        took it.
+        """
+        if not self.check_capability('claim-shape-holds'):
+            raise IncapableException(
+                'The API server version you are talking to does not support '
+                'capacity claim shape holds.')
+
+        r = self._request_url(
+            'GET',
+            '/auth/namespaces/' + namespace + '/claims/' + claim_ref + '/holds')
+        return r.json()
+
+    def book_namespace_claim_holds(self, namespace, claim_ref, shapes):
+        """Book room inside a capacity claim for a set of shapes, one hold each.
+
+        Each shape is placed on the node the scheduler would have chosen for
+        it had it been a create, and the room is booked there, so that a
+        later create of that shape has somewhere to go which no other
+        placement can take first. Booking is all or nothing: a set the claim
+        or the cluster cannot take books nothing at all.
+
+        shapes is a list of mappings in the same vocabulary check_placement()
+        takes: cpus and memory (in megabytes) are required, and disk (in
+        gigabytes, already summed), disk_spec (the disk list an instance
+        create takes, summed by the server) and count (how many of that
+        shape, defaulting to one) are optional. disk and disk_spec are
+        alternatives and sending both is refused rather than reconciled.
+        count is expanded into that many identical holds, because a hold is
+        one slot for one shape, and the published bound applies to the sum of
+        every shape's count rather than to the length of the list.
+
+        The one key the two vocabularies do not share is affinity, which a
+        placement query takes and a booking refuses with a 400. A hold is
+        booked on a node rather than against an affinity rule, so there is
+        nowhere in the booking to keep a document: the affinity a create is
+        filtered against is its own, evaluated when it consumes the hold. A
+        caller moving a shape across from a placement query has to drop that
+        key, and accepting it here would promise a placement rule the
+        booking cannot keep.
+
+        The list is otherwise passed through as the caller built it, for the
+        reason check_placement()'s is: the server is the only validator of a
+        shape, and a second opinion here could only disagree with it. So an
+        unknown key, a shape which says nothing about its size and an
+        affinity document all reach the server and come back as its 400.
+
+        Returns the holds as booked, in the order the shapes were given, so a
+        shape asked for with a count of three contributes three consecutive
+        holds. Requires a cluster administrator, as the listing above
+        describes. A claim which is no longer active is a 409, and a set the
+        claim does not have the room for -- or which no node in the cluster
+        can host -- is a 507, carrying a Retry-After when its body says the
+        refusal is transient.
+        """
+        if not self.check_capability('claim-shape-holds'):
+            raise IncapableException(
+                'The API server version you are talking to does not support '
+                'capacity claim shape holds.')
+
+        r = self._request_url(
+            'POST',
+            '/auth/namespaces/' + namespace + '/claims/' + claim_ref + '/holds',
+            data={'shapes': shapes})
+        return r.json()
+
+    def release_namespace_claim_hold(self, namespace, claim_ref, hold_ref):
+        """Release one shape hold, returning its room to the node and the claim.
+
+        Returns the hold exactly as it was immediately before release, so a
+        caller which has to account for the room it gave back does not have
+        to read the booking first and race the release.
+
+        The release is scoped to the claim in the URL, so a hold of another
+        claim releases nothing and is reported as absent. That 404 says
+        neither whose hold it is nor whether the UUID exists anywhere, and a
+        hold which was already released reads the same way, as a repeat
+        delete does everywhere else in this API. Naming no hold at all is a
+        400. Requires a cluster administrator, which is a 401 rather than a
+        404 when the caller is not one.
+        """
+        if not self.check_capability('claim-shape-holds'):
+            raise IncapableException(
+                'The API server version you are talking to does not support '
+                'capacity claim shape holds.')
+
+        r = self._request_url(
+            'DELETE',
+            '/auth/namespaces/' + namespace + '/claims/' + claim_ref
+            + '/holds/' + hold_ref)
         return r.json()
 
     def check_placement(self, shapes):

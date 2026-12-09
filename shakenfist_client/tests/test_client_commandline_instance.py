@@ -855,3 +855,63 @@ class AwaitCommandTestCase(testtools.TestCase):
         self.assertEqual(1, result.exit_code, result.output)
         self.assertIn('Instance will never be ready', result.output)
         self.assertIn('instance deleted', result.output)
+
+
+class CreateHoldOptionTestCase(testtools.TestCase):
+    """The --hold option on ``sf-client instance create``.
+
+    A hold is a booking the cluster already made and chose a node for,
+    which this instance consumes. It is a different thing from
+    --placement, which names a node and overrides the scheduler, and the
+    two are kept apart in the help as well as in the body.
+    """
+
+    def _invoke(self, extra_args, incapable=False):
+        client = mock.Mock()
+        client.create_instance.return_value = _minimal_instance()
+        client.get_instance_metadata.return_value = {}
+        client.get_instance_interfaces.return_value = []
+        if incapable:
+            client.create_instance.side_effect = apiclient.IncapableException(
+                'no shape holds')
+        result = CliRunner().invoke(
+            instance_cmd.instance,
+            ['create', 'testinst', '1', '1024', '-d', '8@debian:13'] +
+            extra_args,
+            obj={'CLIENT': client, 'OUTPUT': 'simple'},
+            catch_exceptions=False)
+        return result, client
+
+    def test_a_named_hold_reaches_create_instance(self):
+        result, client = self._invoke(['--hold', 'a-hold'])
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual('a-hold', client.create_instance.call_args.kwargs['hold'])
+
+    def test_no_hold_sends_none(self):
+        # Not an empty string: naming no hold does not mean no hold is
+        # used, it means the server picks whichever of the namespace's
+        # bookings fits, and the client sends nothing at all.
+        result, client = self._invoke([])
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertIsNone(client.create_instance.call_args.kwargs['hold'])
+
+    def test_a_hold_and_a_forced_node_are_separate_arguments(self):
+        result, client = self._invoke(
+            ['--hold', 'a-hold', '--placement', 'a-node'])
+        self.assertEqual(0, result.exit_code, result.output)
+        kwargs = client.create_instance.call_args.kwargs
+        self.assertEqual('a-hold', kwargs['hold'])
+        self.assertEqual('a-node', kwargs['force_placement'])
+
+    def test_each_option_help_says_which_it_is(self):
+        params = instance_cmd.instance.commands['create'].params
+        helps = {p.name: p.help for p in params
+                 if p.name in ('hold', 'placement')}
+        self.assertIn('node', helps['placement'])
+        self.assertIn('capacity hold', helps['hold'])
+        self.assertIn('not --placement', helps['hold'])
+
+    def test_an_incapable_server_exits_1_rather_than_tracebacks(self):
+        result, _ = self._invoke(['--hold', 'a-hold'], incapable=True)
+        self.assertEqual(1, result.exit_code)
+        self.assertIn('no shape holds', result.output)
