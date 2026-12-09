@@ -967,6 +967,166 @@ class ApiClientTestCase(testtools.TestCase):
         # sent at all.
         self.assertEqual(0, self.mock_request.call_count)
 
+    def test_get_namespace_claim_holds(self):
+        holds = [
+            {'uuid': 'hold-1', 'cpus': 4, 'memory_mb': 8192, 'disk_gb': 50,
+             'node_uuid': 'node-1', 'displaced_from': '',
+             'instance_uuid': ''},
+            {'uuid': 'hold-2', 'cpus': 2, 'memory_mb': 2048, 'disk_gb': 20,
+             'node_uuid': '', 'displaced_from': 'node-3',
+             'instance_uuid': ''},
+        ]
+        self.mock_request.return_value = mock.Mock(
+            **{'json.return_value': holds})
+
+        client = self._client_with('claim-shape-holds')
+        result = client.get_namespace_claim_holds('testspace', 'claim-uuid')
+
+        self.assertEqual(holds, result)
+        self.mock_request.assert_called_with(
+            'GET', '/auth/namespaces/testspace/claims/claim-uuid/holds')
+
+    def test_get_namespace_claim_holds_an_empty_list_is_an_answer(self):
+        # A claim which has booked nothing answers with an empty list and
+        # not a 404, and the two are different facts: the claim exists and
+        # holds nothing, against the claim not being there. Flattening the
+        # empty list into None here would throw away the distinction a
+        # caller polling its bookings needs.
+        self.mock_request.return_value = mock.Mock(
+            **{'json.return_value': []})
+
+        client = self._client_with('claim-shape-holds')
+        result = client.get_namespace_claim_holds('testspace', 'claim-uuid')
+
+        self.assertEqual([], result)
+        self.assertIsNotNone(result)
+
+    def test_get_namespace_claim_holds_capability_gated(self):
+        client = self._client_with('')
+        self.assertRaises(
+            apiclient.IncapableException,
+            client.get_namespace_claim_holds, 'testspace', 'claim-uuid')
+        self.assertEqual(0, self.mock_request.call_count)
+
+    def test_book_namespace_claim_holds(self):
+        # The holds come back in the order the shapes were given, and a
+        # count of two contributes two of them.
+        holds = [{'uuid': 'hold-1'}, {'uuid': 'hold-2'}, {'uuid': 'hold-3'}]
+        self.mock_request.return_value = mock.Mock(
+            **{'json.return_value': holds})
+
+        client = self._client_with('claim-shape-holds')
+        result = client.book_namespace_claim_holds(
+            'testspace', 'claim-uuid',
+            [{'cpus': 4, 'memory': 8192, 'disk': 50},
+             {'cpus': 2, 'memory': 2048, 'count': 2}])
+
+        self.assertEqual(holds, result)
+        self.mock_request.assert_called_with(
+            'POST', '/auth/namespaces/testspace/claims/claim-uuid/holds',
+            data={'shapes': [{'cpus': 4, 'memory': 8192, 'disk': 50},
+                             {'cpus': 2, 'memory': 2048, 'count': 2}]})
+
+    def test_book_namespace_claim_holds_sends_shapes_unaltered(self):
+        # The server is the only validator of a shape, here as in a
+        # placement query. That includes the affinity key, which a booking
+        # refuses with a 400 because a hold is booked on a node rather than
+        # against an affinity rule: the refusal is the server's to give, and
+        # a client side guess at the shape vocabulary is how the two come to
+        # disagree about what a valid booking is. An unknown key travels for
+        # the same reason, and comes back as the server's 400.
+        shapes = [
+            {'cpus': 8, 'memory': 16384, 'count': 3,
+             'disk_spec': [{'size': '50', 'base': 'debian:11'}],
+             'affinity': {'require_without_tag': ['runner']},
+             'memory_mb': 16384},
+        ]
+        client = self._client_with('claim-shape-holds')
+        # Snapshotted before the call, because mock records the call by
+        # reference, as the placement query's own test records.
+        expected = copy.deepcopy(shapes)
+        client.book_namespace_claim_holds(
+            'testspace', 'claim-uuid', shapes)
+
+        self.mock_request.assert_called_with(
+            'POST', '/auth/namespaces/testspace/claims/claim-uuid/holds',
+            data={'shapes': expected})
+        self.assertEqual(expected, shapes)
+
+    def test_book_namespace_claim_holds_capability_gated(self):
+        client = self._client_with('')
+        self.assertRaises(
+            apiclient.IncapableException,
+            client.book_namespace_claim_holds, 'testspace', 'claim-uuid',
+            [{'cpus': 2, 'memory': 2048}])
+        self.assertEqual(0, self.mock_request.call_count)
+
+    def test_release_namespace_claim_hold(self):
+        # The hold as it was immediately before release, so a caller
+        # accounting for the room it gave back does not have to read the
+        # booking first and race the release.
+        hold = {'uuid': 'hold-1', 'cpus': 4, 'memory_mb': 8192,
+                'disk_gb': 50, 'node_uuid': 'node-1'}
+        self.mock_request.return_value = mock.Mock(
+            **{'json.return_value': hold})
+
+        client = self._client_with('claim-shape-holds')
+        result = client.release_namespace_claim_hold(
+            'testspace', 'claim-uuid', 'hold-1')
+
+        self.assertEqual(hold, result)
+        self.mock_request.assert_called_with(
+            'DELETE',
+            '/auth/namespaces/testspace/claims/claim-uuid/holds/hold-1')
+
+    def test_release_namespace_claim_hold_capability_gated(self):
+        client = self._client_with('')
+        self.assertRaises(
+            apiclient.IncapableException,
+            client.release_namespace_claim_hold, 'testspace', 'claim-uuid',
+            'hold-1')
+        self.assertEqual(0, self.mock_request.call_count)
+
+    def test_create_instance_sends_a_named_hold(self):
+        client = self._client_with('claim-shape-holds')
+        client.create_instance('foo', 1, 2048, ['netuuid1'], ['8@cirros'],
+                               'sshkey', None, hold='hold-uuid')
+
+        self.assertEqual(
+            'hold-uuid', self.mock_request.call_args.kwargs['data']['hold'])
+
+    def test_create_instance_omits_a_hold_which_was_not_named(self):
+        # The body an existing caller produces has to be unchanged, so the
+        # key is absent rather than present and null: POST /instances
+        # refuses a key it does not know, and a cluster which predates
+        # holds does not know this one.
+        client = self._client_with('claim-shape-holds')
+        client.create_instance('foo', 1, 2048, ['netuuid1'], ['8@cirros'],
+                               'sshkey', None)
+
+        self.assertNotIn('hold', self.mock_request.call_args.kwargs['data'])
+
+    def test_create_instance_does_not_probe_the_hold_capability(self):
+        # An ordinary create must keep working against every server, so the
+        # gate is consulted only when a hold was actually named -- the gate
+        # and the body read the argument the same way, which is what stops
+        # a named hold reaching a server which would quietly place the
+        # instance anywhere instead.
+        client = self._client_with('claim-shape-holds')
+        with mock.patch.object(client, 'check_capability') as mock_capability:
+            client.create_instance('foo', 1, 2048, ['netuuid1'],
+                                   ['8@cirros'], 'sshkey', None)
+
+        self.assertEqual(0, mock_capability.call_count)
+
+    def test_create_instance_with_a_hold_is_capability_gated(self):
+        client = self._client_with('')
+        self.assertRaises(
+            apiclient.IncapableException,
+            client.create_instance, 'foo', 1, 2048, ['netuuid1'],
+            ['8@cirros'], 'sshkey', None, hold='hold-uuid')
+        self.assertEqual(0, self.mock_request.call_count)
+
     def test_get_namespace_metadata(self):
         client = apiclient.Client(suppress_configuration_lookup=True,
                                   base_url='http://localhost:13000')
