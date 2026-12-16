@@ -333,8 +333,9 @@ def _parse_detailed_netspec(spec):
     for elem in spec.split(','):
         s = elem.split('=')
         if len(s) != 2:
-            print('Error in network specification - should be key=value: %s' % elem)
-            return
+            raise click.BadParameter(
+                'network specification should be key=value: %s' % elem,
+                param_hint='--networkspec')
 
         value = s[1]
         if s[0] == 'float':
