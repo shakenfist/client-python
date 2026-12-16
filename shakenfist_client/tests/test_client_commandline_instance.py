@@ -915,3 +915,61 @@ class CreateHoldOptionTestCase(testtools.TestCase):
         result, _ = self._invoke(['--hold', 'a-hold'], incapable=True)
         self.assertEqual(1, result.exit_code)
         self.assertIn('no shape holds', result.output)
+
+
+class NetspecMalformedElementTestCase(testtools.TestCase):
+    """A malformed networkspec element is refused, not sent on as None.
+
+    ``_parse_detailed_netspec()`` printed and returned None for an
+    element which was not ``key=value``, and neither caller checked the
+    result: ``instance create`` appended a literal None to the list of
+    network descriptions and exited 0, and ``instance add-interface``
+    sent None as the whole interface. Both refuse at the command line
+    now, the way the ``float`` key already does, so the two refusals in
+    that function behave the same way (issue #477).
+    """
+
+    def _add_interface(self, spec):
+        client = mock.Mock()
+        result = CliRunner().invoke(
+            instance_cmd.instance,
+            ['add-interface', 'inst-ref', '-N', spec],
+            obj={'CLIENT': client, 'OUTPUT': 'pretty'},
+            catch_exceptions=False)
+        return result, client
+
+    def _create(self, spec):
+        client = mock.Mock()
+        client.create_instance.return_value = _minimal_instance()
+        client.get_instance_metadata.return_value = {}
+        client.get_instance_interfaces.return_value = []
+        result = CliRunner().invoke(
+            instance_cmd.instance,
+            ['create', 'testinst', '1', '1024', '-d', '8@debian:13',
+             '-N', spec],
+            obj={'CLIENT': client, 'OUTPUT': 'simple'},
+            catch_exceptions=False)
+        return result, client
+
+    def test_add_interface_refuses_an_element_which_is_not_key_value(self):
+        for spec in ('network_uuid=netuuid,float', 'float',
+                     'network_uuid=netuuid,float=yes,nonsense'):
+            result, client = self._add_interface(spec)
+            self.assertEqual(2, result.exit_code, result.output)
+            self.assertIn('key=value', result.output)
+            client.add_instance_interface.assert_not_called()
+
+    def test_instance_create_refuses_an_element_which_is_not_key_value(self):
+        result, client = self._create('network_uuid=testnet,float')
+        self.assertEqual(2, result.exit_code, result.output)
+        self.assertIn('key=value', result.output)
+        client.create_instance.assert_not_called()
+
+    def test_a_well_formed_spec_still_reaches_the_client(self):
+        result, client = self._add_interface(
+            'network_uuid=netuuid,macaddress=00:11:22:33:44:55')
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual(
+            {'network_uuid': 'netuuid',
+             'macaddress': '00:11:22:33:44:55'},
+            client.add_instance_interface.call_args.args[1])
