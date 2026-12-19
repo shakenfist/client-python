@@ -11,10 +11,7 @@
 # request description why it should stay that long.
 # Comments here are not preserved when the tool rewrites this file.
 
-38 20 .github/workflows/codeql-analysis.yml
 49 17 .github/workflows/functional-tests.yml
-47 31 .github/workflows/pr-re-review.yml
-18 18 .github/workflows/pr-retest.yml
 25 25 .github/workflows/release.yml
 33 33 .github/workflows/supply-chain.yml
 90 32 shakenfist_client/apiclient.py
