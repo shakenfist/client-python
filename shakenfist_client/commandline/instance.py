@@ -333,8 +333,17 @@ def _parse_detailed_netspec(spec):
     for elem in spec.split(','):
         s = elem.split('=')
         if len(s) != 2:
-            print('Error in network specification - should be key=value: %s' % elem)
-            return
+            # Refused rather than printed and skipped. Returning None here
+            # appended it to the networks instance create sends, and passed
+            # it on as the whole definition for add-interface, so the
+            # command went ahead and the instance came up without the
+            # network which was asked for -- the printed line was the only
+            # trace. The float key below already refuses its own bad input
+            # this way, and both callers are click commands, so the refusal
+            # belongs in the same place and the same shape.
+            raise click.BadParameter(
+                'network specification must be key=value, got %r' % elem,
+                param_hint='--networkspec')
 
         value = s[1]
         if s[0] == 'float':

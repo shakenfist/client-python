@@ -812,6 +812,61 @@ class NetspecFloatTestCase(testtools.TestCase):
         self.assertIn('--networkspec', result.output)
 
 
+class NetspecMalformedElementTestCase(testtools.TestCase):
+    """A long form networkspec element which is not key=value.
+
+    ``_parse_detailed_netspec()`` printed a line to stdout and returned
+    ``None`` for such an element, so ``instance create`` appended ``None``
+    to the list of networks it sent and ``instance add-interface`` passed
+    ``None`` on as the whole definition, and the command went ahead: the
+    instance came up without the network that was asked for, and the only
+    trace was a line of output that a script does not read. The ``float``
+    key in the same function already refuses its own bad input with
+    ``click.BadParameter``, so the two refusals in one function disagreed
+    about what refusing means.
+    """
+
+    def _invoke(self, spec):
+        client = mock.Mock()
+        runner = CliRunner()
+        result = runner.invoke(
+            instance_cmd.instance,
+            ['add-interface', 'inst-ref', '-N', spec],
+            obj={'CLIENT': client, 'OUTPUT': 'pretty'},
+            catch_exceptions=False)
+        return result, client
+
+    def test_add_interface_refuses_an_element_without_a_value(self):
+        result, client = self._invoke('network_uuid=netuuid,broken')
+        self.assertEqual(2, result.exit_code, result.output)
+        self.assertIn('broken', result.output)
+        self.assertIn('--networkspec', result.output)
+        client.add_instance_interface.assert_not_called()
+
+    def test_instance_create_refuses_an_element_without_a_value(self):
+        client = mock.Mock()
+        client.create_instance.return_value = _minimal_instance()
+        client.get_instance_metadata.return_value = {}
+        client.get_instance_interfaces.return_value = []
+        runner = CliRunner()
+        result = runner.invoke(
+            instance_cmd.instance,
+            ['create', 'testinst', '1', '1024', '-d', '8@debian:13',
+             '-N', 'network_uuid=netuuid,broken'],
+            obj={'CLIENT': client, 'OUTPUT': 'simple'},
+            catch_exceptions=False)
+        self.assertEqual(2, result.exit_code, result.output)
+        self.assertIn('broken', result.output)
+        client.create_instance.assert_not_called()
+
+    def test_an_element_with_more_than_one_equals_is_refused(self):
+        # split('=') on "address=1.2.3.4=5" is three parts, and the old
+        # code treated that the same way as a missing value.
+        result, client = self._invoke('network_uuid=netuuid,address=1.2.3.4=5')
+        self.assertEqual(2, result.exit_code, result.output)
+        client.add_instance_interface.assert_not_called()
+
+
 class AwaitCommandTestCase(testtools.TestCase):
     """``sf-client instance await`` must call a method the client has.
 
