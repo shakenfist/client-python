@@ -83,7 +83,8 @@ about to change before changing it:
 - A source file over 1,500 lines is listed in
   `tools/source-size-baseline` and may not grow past its entry:
   raise the entry in the same change and say why in the pull
-  request description. See `docs/development.md`
+  request description. A comment block over 15 lines is ratcheted the
+  same way, in `tools/comment-block-baseline`. See `docs/development.md`
 - Trim trailing whitespace
 
 ## Testing

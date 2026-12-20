@@ -226,8 +226,8 @@ jobs:
   # `pre-commit run --all-files`.
   #
   # It does not consume check_paths, for the reason the hook is
-  # always_run: a source file anywhere, or the baseline or the exclude
-  # file, can change the verdict, and the job takes seconds.
+  # always_run: a source file anywhere, or either baseline or either
+  # exclude file, can change the verdict, and the job takes seconds.
   source_size_ratchet:
     name: "Source size ratchet"
     # Fork-guarded, because the job runs tools/source-size-ratchet.py
@@ -265,7 +265,7 @@ jobs:
       # -I (isolated mode) keeps tools/ off sys.path, so a module a pull
       # request plants there, such as tools/fnmatch.py, cannot shadow
       # the standard library and run inside the check.
-      - name: Check source files against the baseline
+      - name: Check source files against the baselines
         run: python3 -I tools/source-size-ratchet.py
 
   # The two checks the merge queue's ruleset requires, each collecting

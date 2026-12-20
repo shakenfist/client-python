@@ -34,8 +34,9 @@ repos:
       # scroll past. It runs before the tox hooks below because it
       # takes well under a second.
       # It also ratchets long comment blocks against
-      # tools/comment-block-baseline, and only counts them while that
-      # file is absent; see docs/development.md.
+      # tools/comment-block-baseline: lengthening one, or adding one, is
+      # a hand edit to that baseline with the reason in the pull
+      # request; see docs/development.md.
       - id: source-size-ratchet
         name: source size ratchet
         # python3 rather than relying on the copy's executable bit,
