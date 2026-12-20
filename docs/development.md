@@ -74,9 +74,8 @@ repository's to change -- the verbatim copies of shakenfist/development
 templates -- are listed in `tools/comment-block-exclude` and not
 measured, because an entry for them would fail every re-sync that
 lengthened one. A copy edited away from its template belongs in the
-baseline instead. The baseline
-was written from the tree as it stood on adoption and is a starting
-point rather than an endorsement; `--update` lowers an entry after a
+baseline instead. The comment baseline was written the same way, from
+the tree as it stood on adoption; `--update` lowers an entry after a
 block is shortened. `--report` lists the oversize blocks without
 reading any baseline.
 
