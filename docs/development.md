@@ -28,9 +28,9 @@ in a workflow that never ran would block the merge forever.
 
 **A pull request from a fork runs none of its workflows until a
 maintainer approves it.** This repository sets the Actions
-contributor-approval policy to `all_external_contributors`, not the default that covers first-time
-contributors only, so the gate does not lapse once somebody has had
-one trivial change merged. It applies per run rather than per
+contributor-approval policy to `all_external_contributors`, not the
+default that covers first-time contributors only, so the gate does not
+lapse once somebody has had one trivial change merged. It applies per run rather than per
 contributor: approving a run on a benign commit confers nothing on the
 next commit pushed to the same branch.
 
@@ -48,11 +48,11 @@ pre-commit hook environments from the branch's
 deciding to execute that contributor's code on our own
 infrastructure. Read the diff first.
 
-Two jobs do not wait on that decision, because they refuse a fork
-outright: the source size ratchet and the CodeQL `analyze` job each
-carry a job-level condition that is false when the head repository is
-not this one, so both skip on a fork's pull request however the
-approval went. Those guards are about those two jobs, not about the
+Two jobs do not benefit from that decision, because they refuse a
+fork outright: the source size ratchet and the CodeQL `analyze` job
+each carry a job-level condition that is false when the head repository
+is not this one, so both skip on a fork's pull request however the
+approval went -- approving the run releases them to skip, not to run. Those guards are about those two jobs, not about the
 repository's posture -- this repository relies on approval, and a
 guard is the exception rather than the rule a new job inherits.
 
@@ -70,14 +70,16 @@ It is a declaration, not an export of the repository's Actions
 settings, so it is not evidence that the policy is still set.
 `.github/fork-exposure.json` says what each self-hosted job a fork can
 reach does with the branch, including jobs that call a reusable
-workflow, and including those that a fork's pull request skips. A job
-added to any of these workflows needs an entry there; if it executes
+workflow, and including those that a fork's pull request skips. Keys
+are `<workflow file>:<job id>`, and every job in a workflow with a
+`pull_request` or `issue_comment` trigger needs one: a job added to
+such a workflow needs an entry there; if it executes
 the branch, the approval gate above is the whole of what stands in
 front of it. Each entry's `exposure` is one of a closed set of three,
 so a new entry picks one rather than inventing a fourth:
 
 | Value | Meaning |
-|---|---|
+|-------|---------|
 | `NO_CHECKOUT` | No branch content reaches the runner. |
 | `READS_PR_CODE` | Branch content is on the runner, but nothing from it is executed. |
 | `RUNS_PR_CODE` | The branch chooses what executes. |

@@ -27,6 +27,10 @@
     "exposure": "NO_CHECKOUT",
     "reason": "A jq expression over toJSON(needs) and a test of its result. There is no checkout step, so no branch content reaches the static pool."
   },
+  "functional-tests.yml:can_merge": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "A jq expression over toJSON(needs) and a test of its result, with no checkout step, so no branch content reaches the static pool. It reports only on merge_group, so a fork's pull request never reaches it."
+  },
   "supply-chain.yml:gitleaks": {
     "exposure": "RUNS_PR_CODE",
     "reason": "Checks out with full history, apt-installs gitleaks on the runner and runs `tools/gitleaks-scan.sh` from the checkout, so the driver script is the branch's. With it goes the choice of whether the scan honours a .gitleaks.toml, a .gitleaksignore or inline `gitleaks:allow` comments the branch adds; nothing restores those from the base branch. Running gitleaks from the workflow against the base branch's configuration is the shape that would close this."
@@ -41,7 +45,7 @@
   },
   "functional-tests.yml:automated_reviewer": {
     "exposure": "NO_CHECKOUT",
-    "reason": "A call into shakenfist/actions pr-auto-review.yml, with pull-requests: write and issues: write. This file has no checkout step for it; the fork restriction and the review of the diff live in the called workflow, which that repository inventories."
+    "reason": "A call into shakenfist/actions pr-auto-review.yml, which checks out the pull request's merge ref; its fork restriction means a fork's branch never reaches that checkout, so no fork content lands on a runner. pull-requests: write and issues: write are granted here because a called workflow cannot exceed its caller."
   },
   "pr-retest.yml:trigger-retest": {
     "exposure": "NO_CHECKOUT",
@@ -57,6 +61,6 @@
   },
   "pr-re-review.yml:re-review": {
     "exposure": "READS_PR_CODE",
-    "reason": "Checks out the pull request ref on the claude-code runner, then runs the shared review-pr-with-claude action; what that action does with the checkout is defined in shakenfist/actions. Its condition requires pr-bot-trigger's confirmed output and same_repo, so a fork's comment never reaches it."
+    "reason": "Checks out the pull request ref on the claude-code runner, then runs the shared review-pr-with-claude action. The checkout includes the agent context files (AGENTS.md, ARCHITECTURE.md, README.md) that the reviewer reads into its prompt, so the branch shapes the agent's instructions even though nothing in it is run directly. Its condition requires pr-bot-trigger's confirmed output and same_repo, and that guard is what keeps a fork's text out of the prompt."
   }
 }
