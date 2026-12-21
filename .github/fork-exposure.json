@@ -1,0 +1,38 @@
+{
+  "code-formatting.yml:code-formatters": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Checks out the branch, then runs `tools/install-gh-cli.sh` and `./tools/ci_code_formatting.sh 37` from the checkout, so the branch supplies both scripts; only pyupgrade and reorder-python-imports come from elsewhere, pip-installed into a venv by the workflow. A `paths:` filter means a fork reaches it only with a diff touching code-formatting.yml or tools/ci_code_formatting.sh, which is to say a pull request editing the control files themselves. The script's push and `gh pr create` need DEPENDENCIES_TOKEN, which a fork's pull_request run is not given."
+  },
+  "codeql-analysis.yml:check_paths": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "Its only step is a pinned dorny/paths-filter, which on a pull request reads the changed-file list from the API; there is no checkout step, so no branch content reaches the long-lived static runner it holds."
+  },
+  "codeql-analysis.yml:analyze": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Checks out the branch and runs CodeQL's init, autobuild and analyze actions over it. The tree carries a pyproject.toml, so autobuild has a root to install from and the dependencies it resolves are the branch's choice; it is not the extractor-reads-sources-as-data shape that a tree with no build root would give. The job's own condition is false when the head repository is not this one, so a fork's run skips it however the approval went."
+  },
+  "functional-tests.yml:check_paths": {
+    "exposure": "READS_PR_CODE",
+    "reason": "Checks out the branch and runs a pinned dorny/paths-filter over the diff with a filter written inline in the workflow; the only other step echoes that filter's output. The branch's content lands on the static runner and nothing in it is executed."
+  },
+  "functional-tests.yml:sanity_checks": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Checks out the branch and runs `tox -eflake8`, `uv pip install -r pyproject.toml` and `tox -epy3`: the branch's tox.ini chooses the dependencies and the commands, its pyproject.toml chooses what is installed, and its test modules execute. The runner is an ephemeral VM, which bounds what one run reaches but does not keep the branch's code from running. Approving an external run is what stands in front of this lane."
+  },
+  "functional-tests.yml:source_size_ratchet": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Checks out the branch and runs `python3 -I tools/source-size-ratchet.py` from it, so the script measuring the tree is the branch's own; isolated mode keeps tools/ off sys.path, so a module planted there cannot shadow the standard library inside the check. The job's own condition is false when the head repository is not this one, so a fork's run skips it however the approval went, and the merge queue's merge_group event is where it measures the tree that is about to land."
+  },
+  "functional-tests.yml:can_enqueue": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "A jq expression over toJSON(needs) and a test of its result. There is no checkout step, so no branch content reaches the static pool."
+  },
+  "supply-chain.yml:gitleaks": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Checks out with full history, apt-installs gitleaks on the runner and runs `tools/gitleaks-scan.sh` from the checkout, so the driver script is the branch's. With it goes the choice of whether the scan honours a .gitleaks.toml, a .gitleaksignore or inline `gitleaks:allow` comments the branch adds; nothing restores those from the base branch. Running gitleaks from the workflow against the base branch's configuration is the shape that would close this."
+  },
+  "supply-chain.yml:agent-context": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Checks out the branch, installs pre-commit with uv into a venv and runs `pre-commit run skillsaw --all-files`, so the branch's .pre-commit-config.yaml chooses the hook's repository, revision and entry -- a `repo: local`, `language: system` entry is a shell command -- and pre-commit builds that hook environment from it. Approving an external run is what stands in front of this lane."
+  }
+}
