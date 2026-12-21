@@ -24,6 +24,44 @@ Documentation-only changes are filtered by a job rather than by
 `paths-ignore`, so that the workflow always reports: a required check
 in a workflow that never ran would block the merge forever.
 
+## Fork pull requests
+
+**A pull request from a fork runs nothing until a maintainer approves
+it.** This repository sets the Actions contributor-approval policy to
+`all_external_contributors`, not the default that covers first-time
+contributors only, so the gate does not lapse once somebody has had
+one trivial change merged. It applies per run rather than per
+contributor: approving a run on a benign commit confers nothing on the
+next commit pushed to the same branch.
+
+What that approval buys is worth stating plainly, because clicking it
+is not a formality. The runs exist from the moment the pull request is
+opened -- they are created and held at `action_required` rather than
+never created -- and releasing one starts the fork's branch on this
+fleet's self-hosted runners, which hold the key that reaches every
+node in the CI mesh. Most of the jobs here execute what the branch
+supplies: `sanity_checks` takes its dependencies and commands from the
+branch's `tox.ini` and runs its test modules, `agent-context` builds
+pre-commit hook environments from the branch's
+`.pre-commit-config.yaml`, and `gitleaks` runs
+`tools/gitleaks-scan.sh` out of the checkout. So approving a run is
+deciding to execute that contributor's code on our own
+infrastructure. Read the diff first.
+
+Two jobs do not wait on that decision, because they refuse a fork
+outright: the source size ratchet and the CodeQL `analyze` job each
+carry a job-level condition that is false when the head repository is
+not this one, so both skip on a fork's pull request however the
+approval went. Those guards are about those two jobs, not about the
+repository's posture -- this repository relies on approval, and a
+guard is the exception rather than the rule a new job inherits.
+
+`.github/fork-posture.json` states that posture for the fleet audit,
+and `.github/fork-exposure.json` says what each self-hosted job a fork
+can reach does with the branch. A job added to any of these workflows
+needs an entry there; if it executes the branch, the approval gate
+above is the whole of what stands in front of it.
+
 ## Source size
 
 A file that is already too long rarely got there in one pull request.
@@ -95,9 +133,10 @@ workflow to succeed. There are two exceptions. A documentation-only
 change skips the sanity checks and the smoke cluster, which both gates
 then count as passed. And a pull request from a fork skips the source
 size ratchet, which only "Can enqueue" counts as passed: the ratchet
-runs a script from the checkout, so it is fork-guarded, and on the
-queue the event is `merge_group` rather than `pull_request`, so the job
-runs there and "Can merge" has no reason to forgive it. A new job in
+runs a script from the checkout, so it is fork-guarded (one of the two
+exceptions to the approval posture [above](#fork-pull-requests)), and
+on the queue the event is `merge_group` rather than `pull_request`, so
+the job runs there and "Can merge" has no reason to forgive it. A new job in
 `functional-tests.yml` belongs in the `needs:` of both.
 
 The queue builds one entry at a time (`max_entries_to_build: 1` in the
