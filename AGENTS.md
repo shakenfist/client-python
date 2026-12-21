@@ -105,7 +105,9 @@ tox -epy3                     # via tox
 - Changes merge to `develop` through the merge queue, never around it:
   a release tag is only accepted on a commit whose queue run passed. A
   new `functional-tests.yml` job goes in the `needs:` of "Can enqueue"
-  and "Can merge". See `docs/development.md`.
+  and "Can merge". A new job in a workflow with a `pull_request` or
+  `issue_comment` trigger also needs an entry in
+  `.github/fork-exposure.json`. See `docs/development.md`.
 - Document user-visible changes in `docs/`, which is where a human
   benefits from them too. Update this file only when a *convention*
   changes, and `ARCHITECTURE.md` only when the *shape of the system*
