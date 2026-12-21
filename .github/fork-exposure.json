@@ -34,5 +34,29 @@
   "supply-chain.yml:agent-context": {
     "exposure": "RUNS_PR_CODE",
     "reason": "Checks out the branch, installs pre-commit with uv into a venv and runs `pre-commit run skillsaw --all-files`, so the branch's .pre-commit-config.yaml chooses the hook's repository, revision and entry -- a `repo: local`, `language: system` entry is a shell command -- and pre-commit builds that hook environment from it. Approving an external run is what stands in front of this lane."
+  },
+  "functional-tests.yml:functional_matrix": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "A call into shakenfist/actions smoke-cluster.yml, which builds the client wheel from this repository's checkout at the triggering ref and installs it on a cluster deployed on the shared under-cloud, so the branch's package metadata and import-time code run there. It is the heaviest exposure in the workflow, and approving an external run is what stands in front of it. It needs sanity_checks, so it starts only once that job has passed."
+  },
+  "functional-tests.yml:automated_reviewer": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "A call into shakenfist/actions pr-auto-review.yml, with pull-requests: write and issues: write. This file has no checkout step for it; the fork restriction and the review of the diff live in the called workflow, which that repository inventories."
+  },
+  "pr-retest.yml:trigger-retest": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "Runs on an issue_comment event, which executes in the base repository from the base branch's workflow file, so the contributor-approval gate does not hold it: a fork contributor commenting on their own pull request starts it. There is no checkout step, and shakenfist/actions/pr-bot-trigger refuses a fork pull request before the retest job can run."
+  },
+  "pr-retest.yml:retest": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "Dispatches a workflow against the pull request's ref with a write-scoped token and has no checkout step. Its condition requires pr-bot-trigger's confirmed output and same_repo, so a fork's comment never reaches it."
+  },
+  "pr-re-review.yml:trigger-re-review": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "The same shape as pr-retest.yml:trigger-retest: an issue_comment run outside the approval gate, with no checkout step and the fork refusal inside pr-bot-trigger."
+  },
+  "pr-re-review.yml:re-review": {
+    "exposure": "READS_PR_CODE",
+    "reason": "Checks out the pull request ref on the claude-code runner, then runs the shared review-pr-with-claude action; what that action does with the checkout is defined in shakenfist/actions. Its condition requires pr-bot-trigger's confirmed output and same_repo, so a fork's comment never reaches it."
   }
 }

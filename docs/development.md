@@ -26,9 +26,9 @@ in a workflow that never ran would block the merge forever.
 
 ## Fork pull requests
 
-**A pull request from a fork runs nothing until a maintainer approves
-it.** This repository sets the Actions contributor-approval policy to
-`all_external_contributors`, not the default that covers first-time
+**A pull request from a fork runs none of its workflows until a
+maintainer approves it.** This repository sets the Actions
+contributor-approval policy to `all_external_contributors`, not the default that covers first-time
 contributors only, so the gate does not lapse once somebody has had
 one trivial change merged. It applies per run rather than per
 contributor: approving a run on a benign commit confers nothing on the
@@ -56,11 +56,31 @@ approval went. Those guards are about those two jobs, not about the
 repository's posture -- this repository relies on approval, and a
 guard is the exception rather than the rule a new job inherits.
 
-`.github/fork-posture.json` states that posture for the fleet audit,
-and `.github/fork-exposure.json` says what each self-hosted job a fork
-can reach does with the branch. A job added to any of these workflows
-needs an entry there; if it executes the branch, the approval gate
-above is the whole of what stands in front of it.
+The approval gate covers `pull_request` runs. It does not hold
+`issue_comment` runs, which execute in the base repository from the
+base branch's workflow file: a fork contributor commenting on their own
+pull request starts `trigger-retest` (`pr-retest.yml`) and
+`trigger-re-review` (`pr-re-review.yml`) with no approval step. Neither
+checks out branch content, and `pr-bot-trigger` refuses a fork pull
+request before the `retest` and `re-review` jobs run; that refusal,
+not approval, is what stands in front of them.
+
+`.github/fork-posture.json` states that posture for the fleet audit.
+It is a declaration, not an export of the repository's Actions
+settings, so it is not evidence that the policy is still set.
+`.github/fork-exposure.json` says what each self-hosted job a fork can
+reach does with the branch, including jobs that call a reusable
+workflow, and including those that a fork's pull request skips. A job
+added to any of these workflows needs an entry there; if it executes
+the branch, the approval gate above is the whole of what stands in
+front of it. Each entry's `exposure` is one of a closed set of three,
+so a new entry picks one rather than inventing a fourth:
+
+| Value | Meaning |
+|---|---|
+| `NO_CHECKOUT` | No branch content reaches the runner. |
+| `READS_PR_CODE` | Branch content is on the runner, but nothing from it is executed. |
+| `RUNS_PR_CODE` | The branch chooses what executes. |
 
 ## Source size
 
@@ -136,8 +156,8 @@ size ratchet, which only "Can enqueue" counts as passed: the ratchet
 runs a script from the checkout, so it is fork-guarded (one of the two
 exceptions to the approval posture [above](#fork-pull-requests)), and
 on the queue the event is `merge_group` rather than `pull_request`, so
-the job runs there and "Can merge" has no reason to forgive it. A new job in
-`functional-tests.yml` belongs in the `needs:` of both.
+the job runs there and "Can merge" has no reason to forgive it. A new
+job in `functional-tests.yml` belongs in the `needs:` of both.
 
 The queue builds one entry at a time (`max_entries_to_build: 1` in the
 `develop` ruleset). The workflow's concurrency groups depend on that:
