@@ -163,6 +163,14 @@ targets and are not:
   capable and `agent/execute` is not, so the server stores `0.0` for an
   execute operation's progress timeout and `instance_execute()` raises
   `TypeError` rather than accept one.
+- `AgentAwaitTimeout` and `AgentOperationFailed` are two classes, and
+  neither derives from the other. The first means the budget ran out with
+  the operation still in flight; the second means the server reported a
+  definitive failure. Collapsing them, or making one a subclass of the
+  other so a caller can catch both, puts back the complaint the split was
+  made to answer: a failure the server has already decided is reported as
+  a wait that has not finished yet. A caller which genuinely wants either
+  catches both by name.
 - `_await_agentop()` is the only place which polls an agent operation's
   state. `await_agent_command()` and `await_agent_fetch()` hand it their
   own remaining budget and then catch `AgentOperationFailed` to enrich it

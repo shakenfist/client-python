@@ -22,7 +22,7 @@ client does not recognise.
 This is the second phase of the plan whose code lands outside
 `shakenfist`, so the plan file lives here, alongside the change it
 plans, following the
-[phase 6 precedent](PLAN-agent-operation-deadlines-phase-06-client.md)
+[phase 6 precedent](https://github.com/shakenfist/client-python/blob/635c393ecc7d3a6905abd252710c1584ec1084b4/docs/plans/PLAN-agent-operation-deadlines-phase-06-client.md)
 of the deadlines plan this one builds on. Unlike that phase, this
 one is genuinely two-repository work: see decision 1.
 
