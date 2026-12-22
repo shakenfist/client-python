@@ -21,8 +21,9 @@ line UI?" The survey found that, apart from the claim CRUD verbs,
 nothing that plan publishes can be read from `sf-client`. This
 phase covers the client half. Its code lands entirely in this
 repository, so the plan file lives here, alongside the change it
-plans. That follows `PLAN-vdi-console-tokens.md` and agent
-operation deadlines phase 6. Phase 4b's plan is the exception:
+plans. That follows [`PLAN-vdi-console-tokens.md`](https://github.com/shakenfist/client-python/blob/f00972777b379a811ecdf9e13a1aea30e77b5392/docs/plans/PLAN-vdi-console-tokens.md) and
+[agent operation deadlines phase 6](https://github.com/shakenfist/client-python/blob/635c393ecc7d3a6905abd252710c1584ec1084b4/docs/plans/PLAN-agent-operation-deadlines-phase-06-client.md) -- both retired, and linked
+to their final text. Phase 4b's plan is the exception:
 half of 4b's work was shakenfist's functional tests.
 
 Consult this repository's `AGENTS.md` and `CLAUDE.md`. Its

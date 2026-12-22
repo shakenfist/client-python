@@ -25,6 +25,12 @@ These things about the code are not derivable from reading it:
 - `get_vdi_token_public_keys` (`GET /admin/vditokenpubkey`) has no CLI
   caller. It exists for Kerbside's source driver, so "unused" is not a
   reason to remove it.
+- Every viewer launch passes an argument list to `subprocess.run()`,
+  and nothing in the client builds a shell command line. The launch
+  used to be one, and a proxy URL carrying a JWT is the worst thing to
+  hand a shell: what the token contains then decides where the argument
+  ends. A new viewer, or a new flag for an existing one, is another
+  element in the list.
 - A proxy console URL is a credential, and rendering it anywhere is
   how that credential escapes. Two mechanisms cover the known routes,
   and they are not interchangeable. `apiclient.redact_tokens()` is
@@ -163,6 +169,14 @@ targets and are not:
   capable and `agent/execute` is not, so the server stores `0.0` for an
   execute operation's progress timeout and `instance_execute()` raises
   `TypeError` rather than accept one.
+- `AgentAwaitTimeout` and `AgentOperationFailed` are two classes, and
+  neither derives from the other. The first means the budget ran out with
+  the operation still in flight; the second means the server reported a
+  definitive failure. Collapsing them, or making one a subclass of the
+  other so a caller can catch both, puts back the complaint the split was
+  made to answer: a failure the server has already decided is reported as
+  a wait that has not finished yet. A caller which genuinely wants either
+  catches both by name.
 - `_await_agentop()` is the only place which polls an agent operation's
   state. `await_agent_command()` and `await_agent_fetch()` hand it their
   own remaining budget and then catch `AgentOperationFailed` to enrich it
