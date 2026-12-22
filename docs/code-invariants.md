@@ -25,6 +25,12 @@ These things about the code are not derivable from reading it:
 - `get_vdi_token_public_keys` (`GET /admin/vditokenpubkey`) has no CLI
   caller. It exists for Kerbside's source driver, so "unused" is not a
   reason to remove it.
+- Every viewer launch passes an argument list to `subprocess.run()`,
+  and nothing in the client builds a shell command line. The launch
+  used to be one, and a proxy URL carrying a JWT is the worst thing to
+  hand a shell: what the token contains then decides where the argument
+  ends. A new viewer, or a new flag for an existing one, is another
+  element in the list.
 - A proxy console URL is a credential, and rendering it anywhere is
   how that credential escapes. Two mechanisms cover the known routes,
   and they are not interchangeable. `apiclient.redact_tokens()` is
