@@ -5,6 +5,12 @@ repos:
       - id: actionlint
         args: ['-config-file', '.github/actionlint.yaml']
 
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-json
+        files: ^\.github/fork-.*\.json$
+
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: v0.11.0.1
     hooks:
