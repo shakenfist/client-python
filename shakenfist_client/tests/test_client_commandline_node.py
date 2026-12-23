@@ -57,6 +57,18 @@ class NodeShowTestCase(testtools.TestCase):
         lines = self._show(node, output='simple')
         self.assertEqual(['daemon,name,state'], [x for x in lines if x.startswith('daemon,')])
 
+    def test_missing_cluster_maintainer_does_not_crash(self):
+        # Some servers only include is_cluster_maintainer on the list endpoint.
+        node = {k: v for k, v in NODE.items() if k != 'is_cluster_maintainer'}
+        lines = self._show(node, output='simple')
+        self.assertIn('cluster maintainer:False', lines)
+        self.assertIn('hypervisor:True', lines)
+
+    def test_missing_cluster_maintainer_pretty(self):
+        node = {k: v for k, v in NODE.items() if k != 'is_cluster_maintainer'}
+        lines = self._show(node)
+        self.assertIn('cluster maintainer       : False', lines)
+
 
 class NodeResourcesTestCase(testtools.TestCase):
     """Tests for ``sf-client node resources``."""
