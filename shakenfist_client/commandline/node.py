@@ -58,7 +58,9 @@ def node_show(ctx, node=None):
     print(format_string % ('database node', n.get('is_database_node', False)))
     print(format_string % ('hypervisor', n['is_hypervisor']))
     print(format_string % ('network node', n['is_network_node']))
-    print(format_string % ('cluster maintainer', n['is_cluster_maintainer']))
+    # The single-node endpoint does not always carry is_cluster_maintainer;
+    # .get() keeps it from crashing and matches _roles_to_string.
+    print(format_string % ('cluster maintainer', n.get('is_cluster_maintainer', False)))
 
     daemon_states = {}
     for key in n:
