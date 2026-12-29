@@ -26,6 +26,11 @@ in a workflow that never ran would block the merge forever.
 
 ## Fork pull requests
 
+[MERGE-TEMPLATE.md](https://github.com/shakenfist/client-python/blob/develop/MERGE-TEMPLATE.md)
+is the process for reviewing and merging one, and its Step 7 is what
+this section is read for. What follows says what approving a fork's
+run releases; that step says what to read first.
+
 **A pull request from a fork runs none of its workflows until a
 maintainer approves it.** This repository sets the Actions
 contributor-approval policy to `all_external_contributors`, not the

@@ -40,6 +40,10 @@ pre-commit install
 | `shakenfist_client/tests/` | Unit tests |
 | `tools/flake8wrap.sh` | Flake8 wrapper for CI |
 | `tools/gitleaks-scan.sh` | Credential scan of the git history, with a positive control |
+| `tools/wave0-scan.sh` | MERGE-TEMPLATE.md's Wave 0 scanners, over a contributor's commits as data |
+| `tools/check-bidi.sh` | Bidi and zero-width codepoint scan (Trojan Source) |
+| `MERGE-TEMPLATE.md` | How a pull request from a fork is reviewed and merged; read it before approving CI on one |
+| `REVIEW-STATE-TEMPLATE.md` | Copied to `REVIEW-STATE.md` at the start of such a review, and left unstaged |
 | `docs/` | User facing documentation, indexed from README.md |
 | `docs/plans/index.md` | Register for phased plans; add a row when starting one |
 | `pyproject.toml` | Package metadata and dependencies |
