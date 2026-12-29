@@ -789,6 +789,43 @@ class NetspecFloatTestCase(testtools.TestCase):
         self.assertIn('is not a boolean', result.output)
         client.create_instance.assert_not_called()
 
+    def test_add_interface_refuses_malformed_elements(self):
+        for spec in ('network_uuid=netuuid,float',
+                     'network_uuid=netuuid,float=yes=no',
+                     'network_uuid=netuuid,'):
+            result, client = self._invoke(spec)
+            self.assertEqual(2, result.exit_code, result.output)
+            self.assertIn('--networkspec', result.output)
+            self.assertIn('key=value', result.output)
+            client.add_instance_interface.assert_not_called()
+
+    def test_create_refuses_malformed_elements(self):
+        for spec in ('network_uuid=netuuid,float',
+                     'network_uuid=netuuid,float=yes=no',
+                     'network_uuid=netuuid,'):
+            result, client = self._create(spec)
+            self.assertEqual(2, result.exit_code, result.output)
+            self.assertIn('--networkspec', result.output)
+            self.assertIn('key=value', result.output)
+            client.create_instance.assert_not_called()
+
+    def test_create_refuses_malformed_network_after_valid_network(self):
+        client = mock.Mock()
+        client.create_instance.return_value = _minimal_instance()
+        client.get_instance_metadata.return_value = {}
+        client.get_instance_interfaces.return_value = []
+        result = CliRunner().invoke(
+            instance_cmd.instance,
+            ['create', 'testinst', '1', '1024', '-d', '8@debian:13',
+             '-N', 'network_uuid=valid,float=yes',
+             '-N', 'network_uuid=netuuid,float'],
+            obj={'CLIENT': client, 'OUTPUT': 'simple'},
+            catch_exceptions=False)
+        self.assertEqual(2, result.exit_code, result.output)
+        self.assertIn('--networkspec', result.output)
+        self.assertIn('key=value', result.output)
+        client.create_instance.assert_not_called()
+
     def test_both_networkspec_options_offer_one_set_of_spellings(self):
         # The help is written once, from util.API_BOOLEAN_HELP, because a
         # second wording of the server's set is a second thing to correct
