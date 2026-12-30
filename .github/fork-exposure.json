@@ -47,6 +47,10 @@
     "exposure": "NO_CHECKOUT",
     "reason": "A call into shakenfist/actions pr-auto-review.yml, which checks out the pull request's merge ref; its fork restriction means a fork's branch never reaches that checkout, so no fork content lands on a runner. pull-requests: write and issues: write are granted here because a called workflow cannot exceed its caller."
   },
+  "mermaid-lint.yml:mermaid-lint": {
+    "exposure": "READS_PR_CODE",
+    "reason": "Lints the checkout's tracked markdown with shakenfist/actions/mermaid-lint@main, so the tool comes from another repository and the branch is read as data rather than executed. The job is also fork-guarded, which is belt and braces under this repository's approval posture; the base branch's copy of the workflow is what runs, so a fork removing the guard in its own copy changes nothing and shows up in Wave 0's control-file list."
+  },
   "pr-retest.yml:trigger-retest": {
     "exposure": "NO_CHECKOUT",
     "reason": "Runs on an issue_comment event, which executes in the base repository from the base branch's workflow file, so the contributor-approval gate does not hold it: a fork contributor commenting on their own pull request starts it. There is no checkout step, and shakenfist/actions/pr-bot-trigger refuses a fork pull request before the retest job can run."
