@@ -28,9 +28,10 @@ def instance():
 # correct when the server's set changes, which is exactly the drift the
 # shared reader exists to prevent.
 _NETWORKSPEC_HELP = (
-    'A long form "networkspec" definition of a network to attach. Its '
-    'float= value takes any boolean spelling the API accepts (%s), and '
-    'anything else is refused.' % util.API_BOOLEAN_HELP)
+    'A long form "networkspec" definition of a network to attach, using '
+    'comma-separated key=value elements. The float= value takes any '
+    'boolean spelling the API accepts (%s), and anything else is '
+    'refused.' % util.API_BOOLEAN_HELP)
 
 
 def _get_instances(ctx, args, incomplete):
@@ -333,8 +334,9 @@ def _parse_detailed_netspec(spec):
     for elem in spec.split(','):
         s = elem.split('=')
         if len(s) != 2:
-            print('Error in network specification - should be key=value: %s' % elem)
-            return
+            raise click.BadParameter(
+                'network specification element should be key=value: %s' % elem,
+                param_hint='--networkspec')
 
         value = s[1]
         if s[0] == 'float':

@@ -310,6 +310,11 @@ The spellings a user sees come from `util.API_BOOLEAN_HELP`, which the
 `-N` help on `instance create` and `instance add-interface` is built
 from, so the set is written once.
 
+A malformed comma-separated networkspec element (not exactly one `=`)
+raises `click.BadParameter` too, so both `instance create` and
+`instance add-interface` exit 2 without sending a partial or null
+network description to the API.
+
 ## Agent Operation Dependencies
 
 `depends_on` and `runs_after` order in-guest agent operations on the
