@@ -29,9 +29,9 @@ def instance():
 # shared reader exists to prevent.
 _NETWORKSPEC_HELP = (
     'A long form "networkspec" definition of a network to attach, using '
-    'comma-separated key=value elements. Its '
-    'float= value takes any boolean spelling the API accepts (%s), and '
-    'anything else is refused.' % util.API_BOOLEAN_HELP)
+    'comma-separated key=value elements. The float= value takes any '
+    'boolean spelling the API accepts (%s), and anything else is '
+    'refused.' % util.API_BOOLEAN_HELP)
 
 
 def _get_instances(ctx, args, incomplete):

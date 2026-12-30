@@ -306,14 +306,14 @@ deliberate:
   years (issue #401) came from this client deciding for itself what a
   boolean looks like.
 
+The spellings a user sees come from `util.API_BOOLEAN_HELP`, which the
+`-N` help on `instance create` and `instance add-interface` is built
+from, so the set is written once.
+
 A malformed comma-separated networkspec element (not exactly one `=`)
 raises `click.BadParameter` too, so both `instance create` and
 `instance add-interface` exit 2 without sending a partial or null
 network description to the API.
-
-The spellings a user sees come from `util.API_BOOLEAN_HELP`, which the
-`-N` help on `instance create` and `instance add-interface` is built
-from, so the set is written once.
 
 ## Agent Operation Dependencies
 
