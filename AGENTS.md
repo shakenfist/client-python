@@ -70,6 +70,7 @@ about to change before changing it:
 | Artifact uploads (`apiclient.py`, `util.py`) | `artifact_type` is gated on the capability because an undeclared body key is a server side TypeError | docstring on `_artifact_type_body()` |
 | The mode on `instance upload` (`commandline/instance.py`) | a decimal string, not the integer it was and not the octal a reader expects | `--help` on `instance upload` |
 | Booleans in long form specs (`util.py`) | one shared reader keyed on the server's spellings, an unknown one refused rather than forwarded, case sensitivity kept | `--help` on `instance create` / `add-interface` |
+| CLI refusals (`commandline/instance.py`) | every refusal raises rather than printing and returning, which exits 0; one shared key=value reader for the three long form specs; a test asserts the exit code, not only the message | `docs/code-invariants.md` |
 | Agent operation dependencies | `depends_on` versus `runs_after`, a gate that raises, `await_seconds=0` as the submission idiom | docstrings on `agent_dependency()` and `await_agent_chain()` |
 | Transient capacity retry | the body marker is the whole gate, two non-redundant bounds | `docs/transient-capacity-retry.md` |
 | Human login and the credential cache | modes from the constants applied before the first write, whole-token capability match, where the cache sits in precedence | `docs/human-login.md` |

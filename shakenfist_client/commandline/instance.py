@@ -73,15 +73,22 @@ def _get_interfaces(ctx, instance):
         return []
 
 
-def _convert_metadata(key, value):
+def _convert_metadata(key, value, param_hint):
+    """Read a metadata value, parsing JSON for the keys which carry it.
+
+    Raises click.BadParameter rather than printing, because printing and
+    re-raising left both callers catching the exception and returning
+    without an exit code, which told a script the command had succeeded
+    (issue #505).
+    """
     RESERVED_TAGS = ['tags', 'affinity']
     if key in RESERVED_TAGS:
         try:
             value = json.loads(value)
         except json.decoder.JSONDecodeError as e:
-            print('Reserved metadata keys ({}) must contain valid JSON: {}'.format(
-                  ', '.join(RESERVED_TAGS), e))
-            raise e
+            raise click.BadParameter(
+                'reserved metadata keys (%s) must contain valid JSON: %s'
+                % (', '.join(RESERVED_TAGS), e), param_hint=param_hint)
     return value
 
 
@@ -329,36 +336,60 @@ def _parse_spec(spec):
     return spec.split('@')
 
 
-def _parse_detailed_netspec(spec):
+# The long form network, disk and video specs are all "comma separated
+# key=value", and each used to carry its own copy of the reading. The
+# copies drifted: the network one refused a malformed element with
+# click.BadParameter and exit 2 while the other two printed and returned,
+# which exits 0 and tells a script the create succeeded (issue #505). One
+# reader is what keeps them refusing alike.
+def _parse_keyvalue_elements(spec, param_hint, noun):
+    """Read a comma separated key=value spec, refusing anything else.
+
+    Raises click.BadParameter, which click renders as a usage error and
+    exits 2 on, naming param_hint so a caller who passed several of these
+    options knows which value was refused.
+    """
     defn = {}
     for elem in spec.split(','):
         s = elem.split('=')
         if len(s) != 2:
-            raise click.BadParameter(
-                'network specification element should be key=value: %s' % elem,
-                param_hint='--networkspec')
-
-        value = s[1]
-        if s[0] == 'float':
-            # Read the way the API reads it, not with a list of the two
-            # spellings this client happened to think of. float=yes,
-            # float=1, float=on and float=TRUE all mean true to the
-            # server, to the published schema and to the ansible
-            # collection, and each of them silently meant false here, so
-            # the instance came up without a floating IP and nothing said
-            # why (issue #401).
-            value = util.spec_boolean(s[1])
-            if value is None:
-                # Refused rather than guessed at. The server reads an
-                # unknown spelling as bool(), which makes every non-empty
-                # string true, so sending it on would turn a typo into a
-                # floating IP nobody asked for.
+            # An empty element is what a trailing comma leaves behind, and
+            # quoting it gives a message ending in a colon and nothing
+            # else, so it is named rather than quoted.
+            if not elem:
                 raise click.BadParameter(
-                    'float=%s is not a boolean: use %s'
-                    % (s[1], util.API_BOOLEAN_HELP),
-                    param_hint='--networkspec')
+                    '%s specification has an empty element, and each '
+                    'should be key=value' % noun, param_hint=param_hint)
+            raise click.BadParameter(
+                '%s specification element should be key=value: %s'
+                % (noun, elem), param_hint=param_hint)
+        defn[s[0]] = s[1]
 
-        defn[s[0]] = value
+    return defn
+
+
+def _parse_detailed_netspec(spec):
+    defn = _parse_keyvalue_elements(spec, '--networkspec', 'network')
+
+    if 'float' in defn:
+        # Read the way the API reads it, not with a list of the two
+        # spellings this client happened to think of. float=yes,
+        # float=1, float=on and float=TRUE all mean true to the
+        # server, to the published schema and to the ansible
+        # collection, and each of them silently meant false here, so
+        # the instance came up without a floating IP and nothing said
+        # why (issue #401).
+        value = util.spec_boolean(defn['float'])
+        if value is None:
+            # Refused rather than guessed at. The server reads an
+            # unknown spelling as bool(), which makes every non-empty
+            # string true, so sending it on would turn a typo into a
+            # floating IP nobody asked for.
+            raise click.BadParameter(
+                'float=%s is not a boolean: use %s'
+                % (defn['float'], util.API_BOOLEAN_HELP),
+                param_hint='--networkspec')
+        defn['float'] = value
 
     return defn
 
@@ -455,13 +486,13 @@ def instance_create(ctx, name=None, cpus=None, memory=None, network=None, floate
                     no_secure_boot=True, nvram_template=None, metadata=None, side_channel=None,
                     no_side_channels=False):
     if memory < 128 and not force:
-        print('Specified memory size is %dMB. This is very small.' % memory)
-        print('Use the --force flag if this is deliberate')
-        return
+        raise click.BadParameter(
+            '%dMB is very small; pass --force if that is deliberate' % memory,
+            param_hint='MEMORY')
 
     if len(disk) < 1 and len(diskspec) < 1:
-        print('You must specify at least one disk')
-        return
+        raise click.UsageError(
+            'You must specify at least one disk, with --disk or --diskspec.')
 
     # Because of the way click works, the logic for the BIOS vs UEFI boot flag and
     # the secure boot flag are a bit weird. Fix it up to what the API expects...
@@ -490,9 +521,9 @@ def instance_create(ctx, name=None, cpus=None, memory=None, network=None, floate
         size, base = p
         try:
             size_int = int(size)
-        except Exception:
-            print('Disk size is not an integer')
-            return
+        except ValueError:
+            raise click.BadParameter(
+                'disk size is not an integer: %s' % size, param_hint='--disk')
 
         diskdefs.append({
             'size': size_int,
@@ -501,15 +532,7 @@ def instance_create(ctx, name=None, cpus=None, memory=None, network=None, floate
             'type': 'disk',
         })
     for d in diskspec:
-        defn = {}
-        for elem in d.split(','):
-            s = elem.split('=')
-            if len(s) != 2:
-                print('Error in disk specification -'
-                      ' should be key=value: %s' % elem)
-                return
-            defn[s[0]] = s[1]
-        diskdefs.append(defn)
+        diskdefs.append(_parse_keyvalue_elements(d, '--diskspec', 'disk'))
 
     netdefs = []
     for n in floated:
@@ -536,26 +559,16 @@ def instance_create(ctx, name=None, cpus=None, memory=None, network=None, floate
 
     video = {'model': 'cirrus', 'memory': 16384}
     if videospec:
-        for elem in videospec.split(','):
-            s = elem.split('=')
-            if len(s) != 2:
-                print('Error in video specification - '
-                      ' should be key=value: %s' % elem)
-                return
-            video[s[0]] = s[1]
+        video.update(_parse_keyvalue_elements(videospec, '--videospec', 'video'))
 
     metadata_def = {}
     for m in metadata:
         try:
             key, val = m.split('=')
         except ValueError:
-            print('Unable to parse metadata, correct format is "key=value"')
-            return
-        try:
-            val = _convert_metadata(key, val)
-        except json.decoder.JSONDecodeError:
-            return
-        metadata_def[key] = val
+            raise click.BadParameter(
+                'metadata should be key=value: %s' % m, param_hint='--metadata')
+        metadata_def[key] = _convert_metadata(key, val, '--metadata')
 
     # click's multiple=True options default to an empty tuple, but the API
     # distinguishes between None ("apply the server's default side channels,
@@ -566,8 +579,8 @@ def instance_create(ctx, name=None, cpus=None, memory=None, network=None, floate
     # --no-side-channels for the explicit empty case.
     if no_side_channels:
         if side_channel:
-            print('You cannot specify both --side-channel and --no-side-channels')
-            return
+            raise click.UsageError(
+                'You cannot specify both --side-channel and --no-side-channels')
         side_channels = []
     elif side_channel:
         side_channels = list(side_channel)
@@ -660,10 +673,7 @@ def instance_events(ctx, instance_ref=None, type=None, limit=None):
 @click.argument('value', type=click.STRING)
 @click.pass_context
 def instance_set_metadata(ctx, instance_ref=None, key=None, value=None):
-    try:
-        value = _convert_metadata(key, value)
-    except json.decoder.JSONDecodeError:
-        return
+    value = _convert_metadata(key, value, 'VALUE')
     ctx.obj['CLIENT'].set_instance_metadata_item(instance_ref, key, value)
     if ctx.obj['OUTPUT'] == 'json':
         print('{}')

@@ -315,6 +315,39 @@ raises `click.BadParameter` too, so both `instance create` and
 `instance add-interface` exit 2 without sending a partial or null
 network description to the API.
 
+## Refusals Exit Non-Zero
+
+Every refusal the CLI makes raises -- `click.BadParameter` where one
+input is wrong, `click.UsageError` where a combination is -- and none of
+them prints and returns. The two forms look alike in a terminal and are
+not alike to a script: a bare `return` from a command function exits 0,
+so `instance create` reported success for an instance it had not
+created. Nine refusals did that until issue #505, which is also why a
+test asserting only the message is not enough. Assert the exit code, or
+the next one goes unnoticed the same way.
+
+The three long form specs -- network, disk and video -- are read by one
+function, `_parse_keyvalue_elements()`. Three copies of "split on comma,
+then on equals" is what let them drift: the network one was converted to
+a refusal with exit 2 and the other two were left printing, so a single
+command refused `-N` with exit 2 and `-D` with exit 0.
+
+`_convert_metadata()` raises its own `click.BadParameter` rather than
+printing the JSON parser's complaint and re-raising. Printing and
+re-raising is what put the silence there: both callers caught the
+exception and returned, because the message had already been printed, so
+neither had any reason to produce an exit code.
+
+An empty element is named rather than quoted. `-N network_uuid=n,` leaves
+an empty string after the trailing comma, and quoting it gives a message
+which ends in a colon and nothing at all.
+
+Not converted, deliberately: the `--confirm` guards on
+`instance delete-all`, `namespace clean` and `network delete-all`. Those
+print "You must be sure" and return, which is defensible -- nothing was
+asked for and nothing was done -- though whether they should exit
+non-zero has not really been argued either way.
+
 ## Agent Operation Dependencies
 
 `depends_on` and `runs_after` order in-guest agent operations on the
