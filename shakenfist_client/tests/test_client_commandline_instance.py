@@ -849,6 +849,52 @@ class NetspecFloatTestCase(testtools.TestCase):
         self.assertIn('--networkspec', result.output)
 
 
+class FloatedOptionHelpTestCase(testtools.TestCase):
+    """``--floated`` takes the short form, and its help has to say so.
+
+    The help read "As for --networkspec, but with implied float of the
+    interface." for as long as the option has existed, but ``--floated``
+    is parsed by ``_parse_spec()`` -- the ``network@address`` short form
+    ``--network`` takes -- and never reaches
+    ``_parse_detailed_netspec()``. The cross-reference was harmless while
+    the networkspec help said nothing about syntax; once it described
+    comma-separated key=value elements, a reader following it would write
+    ``-f network_uuid=net,float=yes`` and get a 404 on a network of that
+    name (issue #504).
+    """
+
+    def _floated(self, value):
+        client = mock.Mock()
+        result = CliRunner().invoke(
+            instance_cmd.instance,
+            ['add-interface', 'inst-ref', '-f', value],
+            obj={'CLIENT': client, 'OUTPUT': 'pretty'},
+            catch_exceptions=False)
+        self.assertEqual(0, result.exit_code, result.output)
+        return client.add_instance_interface.call_args.args[1]
+
+    def test_the_help_names_the_option_floated_actually_follows(self):
+        for command in ('create', 'add-interface'):
+            params = instance_cmd.instance.commands[command].params
+            option = [p for p in params if p.name == 'floated'][0]
+            self.assertIn('--network,', option.help)
+            self.assertNotIn('--networkspec', option.help)
+
+    def test_floated_reads_the_short_form(self):
+        self.assertEqual(
+            {'network_uuid': 'netname', 'macaddress': None,
+             'model': 'virtio', 'float': True, 'address': '10.0.0.4'},
+            self._floated('netname@10.0.0.4'))
+
+    def test_floated_does_not_read_a_networkspec(self):
+        # The whole string becomes the network reference, which is what
+        # makes following the old cross-reference a 404 rather than an
+        # error the client can explain.
+        self.assertEqual(
+            'network_uuid=net,float=yes',
+            self._floated('network_uuid=net,float=yes')['network_uuid'])
+
+
 class AwaitCommandTestCase(testtools.TestCase):
     """``sf-client instance await`` must call a method the client has.
 

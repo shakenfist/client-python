@@ -386,7 +386,7 @@ order you specify them being significant.
               help='A short form definition of a network to attach.')
 @click.option('-f', '--floated', type=click.STRING, multiple=True,
               shell_complete=util.get_networks,
-              help='As for --networkspec, but with implied float of the interface.')
+              help='As for --network, but with implied float of the interface.')
 @click.option('-N', '--networkspec', type=click.STRING, multiple=True,
               help=_NETWORKSPEC_HELP)
 @click.option('-d', '--disk', type=click.STRING, multiple=True,
@@ -1051,7 +1051,7 @@ def instance_await(ctx, instance_ref=None):
               shell_complete=util.get_networks,
               help='A short form definition of a network to attach.')
 @click.option('-f', '--floated', type=click.STRING, shell_complete=util.get_networks,
-              help='As for --networkspec, but with implied float of the interface.')
+              help='As for --network, but with implied float of the interface.')
 @click.option('-N', '--networkspec', type=click.STRING,
               help=_NETWORKSPEC_HELP)
 @click.pass_context
