@@ -12,7 +12,7 @@ repos:
         files: ^\.github/fork-.*\.json$
 
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.11.0.1
+    rev: v0.12.0.1
     hooks:
       - id: shellcheck
         files: ^tools/
@@ -26,7 +26,7 @@ repos:
   # hours later; this catches them in the commit that introduces them.
   # Renovate's pre-commit manager keeps the rev current.
   - repo: https://github.com/stbenjam/skillsaw
-    rev: v0.23.0
+    rev: v0.25.0
     hooks:
       - id: skillsaw
 
