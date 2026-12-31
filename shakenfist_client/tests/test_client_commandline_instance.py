@@ -148,6 +148,9 @@ class CreateSideChannelsTestCase(testtools.TestCase):
             ['-s', 'sf-agent2', '--no-side-channels'])
         client.create_instance.assert_not_called()
         self.assertIn('cannot specify both', result.output)
+        # Asserted since #505: the refusal printed this and returned, so
+        # the command exited 0 and a script saw a successful create.
+        self.assertEqual(2, result.exit_code, result.output)
 
 
 class VdiConsoleCommandTestCase(testtools.TestCase):
@@ -758,20 +761,22 @@ class NetspecFloatTestCase(testtools.TestCase):
              'float': True},
             client.add_instance_interface.call_args.args[1])
 
-    def _create(self, spec):
+    def _create(self, *specs):
         # instance create is the other caller of the shared parser, and
         # it is the route issue #401 was reported through: it builds a
         # list of netdefs rather than one netdesc, so the value has
-        # further to travel.
+        # further to travel. Takes several specs because a malformed one
+        # after a well formed one is its own case.
         client = mock.Mock()
         client.create_instance.return_value = _minimal_instance()
         client.get_instance_metadata.return_value = {}
         client.get_instance_interfaces.return_value = []
+        args = ['create', 'testinst', '1', '1024', '-d', '8@debian:13']
+        for spec in specs:
+            args.extend(['-N', spec])
         runner = CliRunner()
         result = runner.invoke(
-            instance_cmd.instance,
-            ['create', 'testinst', '1', '1024', '-d', '8@debian:13',
-             '-N', spec],
+            instance_cmd.instance, args,
             obj={'CLIENT': client, 'OUTPUT': 'simple'},
             catch_exceptions=False)
         return result, client
@@ -810,17 +815,8 @@ class NetspecFloatTestCase(testtools.TestCase):
             client.create_instance.assert_not_called()
 
     def test_create_refuses_malformed_network_after_valid_network(self):
-        client = mock.Mock()
-        client.create_instance.return_value = _minimal_instance()
-        client.get_instance_metadata.return_value = {}
-        client.get_instance_interfaces.return_value = []
-        result = CliRunner().invoke(
-            instance_cmd.instance,
-            ['create', 'testinst', '1', '1024', '-d', '8@debian:13',
-             '-N', 'network_uuid=valid,float=yes',
-             '-N', 'network_uuid=netuuid,float'],
-            obj={'CLIENT': client, 'OUTPUT': 'simple'},
-            catch_exceptions=False)
+        result, client = self._create('network_uuid=valid,float=yes',
+                                      'network_uuid=netuuid,float')
         self.assertEqual(2, result.exit_code, result.output)
         self.assertIn('--networkspec', result.output)
         self.assertIn('key=value', result.output)
@@ -847,6 +843,190 @@ class NetspecFloatTestCase(testtools.TestCase):
         # which input was refused.
         result, _ = self._invoke('network_uuid=netuuid,float=maybe')
         self.assertIn('--networkspec', result.output)
+
+
+class CreateRefusalExitCodeTestCase(testtools.TestCase):
+    """Every refusal ``instance create`` makes has to exit non-zero.
+
+    Eight of them printed a complaint and returned, which exits 0, so a
+    script saw a successful create where nothing had been created. The
+    networkspec element refusal was converted in #502 and the rest in
+    #505; the cost of the split was that one command refused ``-N`` with
+    exit 2 and ``-D`` with exit 0.
+
+    Each case asserts the exit code, that the API was never called, and
+    that the message names the input refused -- the last because a create
+    carries several of these options and "Invalid value:" alone does not
+    say which one was wrong.
+    """
+
+    def _create(self, extra_args):
+        client = mock.Mock()
+        client.create_instance.return_value = _minimal_instance()
+        client.get_instance_metadata.return_value = {}
+        client.get_instance_interfaces.return_value = []
+        result = CliRunner().invoke(
+            instance_cmd.instance,
+            ['create', 'testinst', '1', '1024'] + extra_args,
+            obj={'CLIENT': client, 'OUTPUT': 'simple'},
+            catch_exceptions=False)
+        return result, client
+
+    def _refused(self, extra_args, hint):
+        result, client = self._create(extra_args)
+        self.assertEqual(2, result.exit_code, result.output)
+        self.assertIn(hint, result.output)
+        client.create_instance.assert_not_called()
+        return result.output
+
+    DISK = ['-d', '8@debian:13']
+
+    def test_memory_below_the_floor_without_force(self):
+        client = mock.Mock()
+        client.create_instance.return_value = _minimal_instance()
+        result = CliRunner().invoke(
+            instance_cmd.instance,
+            ['create', 'testinst', '1', '64'] + self.DISK,
+            obj={'CLIENT': client, 'OUTPUT': 'simple'},
+            catch_exceptions=False)
+        self.assertEqual(2, result.exit_code, result.output)
+        self.assertIn('MEMORY', result.output)
+        self.assertIn('--force', result.output)
+        client.create_instance.assert_not_called()
+
+    def test_force_still_allows_a_small_instance(self):
+        # The refusal is the flag's whole purpose, so prove --force still
+        # gets past it rather than only that the refusal fires.
+        client = mock.Mock()
+        client.create_instance.return_value = _minimal_instance()
+        client.get_instance_metadata.return_value = {}
+        client.get_instance_interfaces.return_value = []
+        result = CliRunner().invoke(
+            instance_cmd.instance,
+            ['create', 'testinst', '1', '64', '--force'] + self.DISK,
+            obj={'CLIENT': client, 'OUTPUT': 'simple'},
+            catch_exceptions=False)
+        self.assertEqual(0, result.exit_code, result.output)
+        client.create_instance.assert_called_once()
+
+    def test_no_disk_at_all(self):
+        output = self._refused([], 'at least one disk')
+        self.assertIn('--diskspec', output)
+
+    def test_short_form_disk_size_is_not_an_integer(self):
+        self._refused(['-d', 'notanint@debian:13'], '--disk')
+
+    def test_diskspec_element_is_not_key_value(self):
+        self._refused(self.DISK + ['-D', 'size'], '--diskspec')
+
+    def test_diskspec_has_an_empty_element(self):
+        output = self._refused(self.DISK + ['-D', 'size=8,'], '--diskspec')
+        self.assertIn('empty element', output)
+
+    def test_videospec_element_is_not_key_value(self):
+        output = self._refused(self.DISK + ['-V', 'model'], '--videospec')
+        # The message was built from two concatenated string literals and
+        # rendered with a double space between the dash and "should".
+        self.assertNotIn('  ', output.split('Error:')[-1])
+
+    def test_metadata_is_not_key_value(self):
+        self._refused(self.DISK + ['-m', 'noequals'], '--metadata')
+
+    def test_metadata_reserved_key_without_valid_json(self):
+        output = self._refused(self.DISK + ['-m', 'tags={oops'], '--metadata')
+        self.assertIn('valid JSON', output)
+
+    def test_metadata_plain_key_is_not_parsed_as_json(self):
+        # Only tags and affinity are parsed, so a plain key carrying
+        # something JSON-shaped is a string and the create goes ahead.
+        result, client = self._create(self.DISK + ['-m', 'k={oops'])
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual({'k': '{oops'},
+                         client.create_instance.call_args.kwargs['metadata'])
+
+
+class SetMetadataRefusalExitCodeTestCase(testtools.TestCase):
+    """``instance set-metadata`` refused invalid JSON with exit 0 too.
+
+    The same defect as the create cases, in a different command, found
+    while fixing them: it is the second caller of ``_convert_metadata``,
+    which printed its own complaint and re-raised, so both callers caught
+    the exception and returned without an exit code.
+    """
+
+    def _set(self, key, value):
+        client = mock.Mock()
+        result = CliRunner().invoke(
+            instance_cmd.instance,
+            ['set-metadata', 'inst-ref', key, value],
+            obj={'CLIENT': client, 'OUTPUT': 'simple'},
+            catch_exceptions=False)
+        return result, client
+
+    def test_reserved_key_without_valid_json(self):
+        result, client = self._set('tags', '{oops')
+        self.assertEqual(2, result.exit_code, result.output)
+        self.assertIn('VALUE', result.output)
+        self.assertIn('valid JSON', result.output)
+        client.set_instance_metadata_item.assert_not_called()
+
+    def test_reserved_key_with_valid_json_is_parsed(self):
+        result, client = self._set('tags', '["batch"]')
+        self.assertEqual(0, result.exit_code, result.output)
+        client.set_instance_metadata_item.assert_called_once_with(
+            'inst-ref', 'tags', ['batch'])
+
+    def test_a_plain_key_is_passed_through_as_a_string(self):
+        result, client = self._set('owner', 'mikal')
+        self.assertEqual(0, result.exit_code, result.output)
+        client.set_instance_metadata_item.assert_called_once_with(
+            'inst-ref', 'owner', 'mikal')
+
+
+class FloatedOptionHelpTestCase(testtools.TestCase):
+    """``--floated`` takes the short form, and its help has to say so.
+
+    The help read "As for --networkspec, but with implied float of the
+    interface." for as long as the option has existed, but ``--floated``
+    is parsed by ``_parse_spec()`` -- the ``network@address`` short form
+    ``--network`` takes -- and never reaches
+    ``_parse_detailed_netspec()``. The cross-reference was harmless while
+    the networkspec help said nothing about syntax; once it described
+    comma-separated key=value elements, a reader following it would write
+    ``-f network_uuid=net,float=yes`` and get a 404 on a network of that
+    name (issue #504).
+    """
+
+    def _floated(self, value):
+        client = mock.Mock()
+        result = CliRunner().invoke(
+            instance_cmd.instance,
+            ['add-interface', 'inst-ref', '-f', value],
+            obj={'CLIENT': client, 'OUTPUT': 'pretty'},
+            catch_exceptions=False)
+        self.assertEqual(0, result.exit_code, result.output)
+        return client.add_instance_interface.call_args.args[1]
+
+    def test_the_help_names_the_option_floated_actually_follows(self):
+        for command in ('create', 'add-interface'):
+            params = instance_cmd.instance.commands[command].params
+            option = [p for p in params if p.name == 'floated'][0]
+            self.assertIn('--network,', option.help)
+            self.assertNotIn('--networkspec', option.help)
+
+    def test_floated_reads_the_short_form(self):
+        self.assertEqual(
+            {'network_uuid': 'netname', 'macaddress': None,
+             'model': 'virtio', 'float': True, 'address': '10.0.0.4'},
+            self._floated('netname@10.0.0.4'))
+
+    def test_floated_does_not_read_a_networkspec(self):
+        # The whole string becomes the network reference, which is what
+        # makes following the old cross-reference a 404 rather than an
+        # error the client can explain.
+        self.assertEqual(
+            'network_uuid=net,float=yes',
+            self._floated('network_uuid=net,float=yes')['network_uuid'])
 
 
 class AwaitCommandTestCase(testtools.TestCase):
