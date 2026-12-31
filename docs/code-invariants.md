@@ -317,9 +317,10 @@ network description to the API.
 
 ## Refusals Exit Non-Zero
 
-Every refusal the CLI makes raises -- `click.BadParameter` where one
-input is wrong, `click.UsageError` where a combination is -- and none of
-them prints and returns. The two forms look alike in a terminal and are
+A refusal raises -- `click.BadParameter` where one input is wrong,
+`click.UsageError` where a combination is -- rather than printing and
+returning. `instance create` and `instance set-metadata` follow this;
+the exceptions are listed at the end of this section. The two forms look alike in a terminal and are
 not alike to a script: a bare `return` from a command function exits 0,
 so `instance create` reported success for an instance it had not
 created. Nine refusals did that until issue #505, which is also why a
@@ -347,6 +348,12 @@ Not converted, deliberately: the `--confirm` guards on
 print "You must be sure" and return, which is defensible -- nothing was
 asked for and nothing was done -- though whether they should exit
 non-zero has not really been argued either way.
+
+Also not converted, and not defensible: `instance add-interface` prints
+and calls `sys.exit(1)` for a missing or doubled interface choice (exit 1
+rather than 2, and not a raise), and `blob show` prints 'No blob found'
+and exits 0 where `instance show` exits 1. They are outside the issue
+#505 refusals and wait for their own change.
 
 ## Agent Operation Dependencies
 
